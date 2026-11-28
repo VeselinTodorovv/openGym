@@ -2,13 +2,16 @@
 // nothing else, as before; on, volume adds the nearest weigh-in times the lift's share, and an
 // assistance machine takes its help off it. The saved `vol`, records and progression stay as
 // logged, so the switch can be flipped back without touching history.
-import { describe, expect, it } from 'vitest'
-import { bodyLoadOf, bodyweightFor, countsBodyweight } from './bw-load.js'
+import { describe, expect, it, vi } from 'vitest'
+import { bodyLoadOf, bodyweightFor, countsBodyweight, RPT_CALISTHENICS_IDS, isRptCalisthenics, rptBodyLoadFor } from './bw-load.js'
+import { EXIDX, isAssisted } from './exercises.js'
+import { addWeighIn, editWeighIn, removeWeighIn, restoreWeighIn } from './weigh-ins.js'
 import { workoutVolume, sessionVolume, lifetimeVolume } from './history.js'
 import { exerciseHistory } from './exercise-history.js'
 
 const PULLUP = '0652', DIP = '0251', PUSHUP = '0662', KNEE_PUSHUP = '1182', INCLINE = '0493', DECLINE = '0279'
 const ASSISTED_PULLUP = '0017', WEIGHTED_PULLUP = '0841', BENCH_DIP = '0129', BAND_PULLUP = '0970', BENCH = '0025'
+const WEIGHTED_TRICEP_DIPS = '1755', WEIGHTED_MUSCLE_UP = '3286', INVERSE_LEG_CURL = '2400', SEATED_PULLUP = '4785'
 const done = (w, r) => ({ w, r, done: true })
 const session = (d, entries, extra = {}) => ({
   id: d, d, name: 'Pull', start: Date.parse(d + 'T10:00:00'), end: Date.parse(d + 'T11:00:00'), entries, vol: 0, prs: [], ...extra,
@@ -33,9 +36,63 @@ describe('bodyLoadOf: the share of body weight a rep moves', () => {
 
   it('leaves out what nobody can put a number on, and every loaded lift', () => {
     expect(bodyLoadOf(BENCH_DIP)).toBeNull()
+    expect(bodyLoadOf(WEIGHTED_TRICEP_DIPS)).toBeNull()
+    expect(bodyLoadOf('10585')).toBeNull() // female-figure alias of 1755
     expect(bodyLoadOf(BAND_PULLUP)).toBeNull()
     expect(bodyLoadOf(BENCH)).toBeNull()
     expect(bodyLoadOf('nope')).toBeNull()
+  })
+})
+
+describe('RPT_CALISTHENICS_IDS, isRptCalisthenics, and rptBodyLoadFor (Phase 1 allowlist)', () => {
+  const S = {
+    unit: 'kg',
+    bodyweight: [{ d: '2026-04-01', w: 80, t: 100 }],
+    customEx: [
+      { id: 'c-pull', n: 'Weighted Neutral Pull-Up', custom: true, eq: '' },
+      { id: 'c-dip', n: 'Parallel Bar Dip', custom: true, eq: 'weighted' },
+      { id: 'c-push', n: 'Weighted Push-Up', custom: true, eq: 'weighted' },
+      { id: 'c-mu', n: 'Bar Muscle-Up', custom: true, eq: 'body weight' },
+      { id: 'c-bdip', n: 'Weighted Bench Dip', custom: true, eq: 'weighted' },
+    ],
+  }
+
+  it('curates all 53 built-in hanging pull-ups, chin-ups, and bar/ring dips without regex on built-ins', () => {
+    expect(RPT_CALISTHENICS_IDS.size).toBe(53)
+    for (const verifiedKept of ['1088', '1072', '1103', '0678', '10662', '5236']) {
+      expect(RPT_CALISTHENICS_IDS.has(verifiedKept), `expected ${verifiedKept} included`).toBe(true)
+    }
+    for (const id of RPT_CALISTHENICS_IDS) {
+      expect(EXIDX[id], `missing catalogue id ${id}`).toBeTruthy()
+      expect(isAssisted(id)).toBe(false)
+      expect(isRptCalisthenics(id, S)).toBe(true)
+      expect(rptBodyLoadFor(S, id, session('2026-10-15', []))).toBe(80)
+    }
+    // Deferred / excluded built-ins: push-ups, muscle-ups, bench/floor/angled dips & rows ('1755', '3287', '0639', '0139', '1127', '5008'), seated/machine name traps, assisted, barbells
+    for (const excluded of [PUSHUP, KNEE_PUSHUP, INCLINE, DECLINE, WEIGHTED_MUSCLE_UP, '3312', BENCH_DIP, '0830', '1754', WEIGHTED_TRICEP_DIPS, '0813', '3287', '0639', '0139', '1127', '5008', INVERSE_LEG_CURL, SEATED_PULLUP, ASSISTED_PULLUP, BENCH]) {
+      expect(isRptCalisthenics(excluded, S), `expected ${excluded} excluded`).toBe(false)
+      expect(rptBodyLoadFor(S, excluded, session('2026-10-15', []))).toBe(0)
+    }
+    // Explicit per-slot bodyweight: false opt-out disables system mass even on an allowlisted ID
+    expect(isRptCalisthenics({ id: WEIGHTED_PULLUP, bodyweight: false }, S)).toBe(false)
+    expect(rptBodyLoadFor(S, { id: WEIGHTED_PULLUP, bodyweight: false }, session('2026-10-15', []))).toBe(0)
+  })
+
+  it('applies name regex strictly to custom exercises (ex.custom === true) and returns 0 without weigh-ins', () => {
+    expect(isRptCalisthenics({ id: 'c-pull', bodyweight: true }, S)).toBe(true)
+    expect(isRptCalisthenics({ id: 'c-pull' }, S)).toBe(false) // custom eq: '' without bodyweight: true stays off
+    expect(isRptCalisthenics({ id: 'c-dip' }, S)).toBe(true)
+    expect(isRptCalisthenics({ id: 'c-dip', bodyweight: false }, S)).toBe(false)
+    expect(isRptCalisthenics({ id: 'c-push', bodyweight: true }, S)).toBe(false)
+    expect(isRptCalisthenics({ id: 'c-mu', bodyweight: true }, S)).toBe(false)
+    expect(isRptCalisthenics({ id: 'c-bdip', bodyweight: true }, S)).toBe(false)
+
+    // Zero weigh-ins -> strictly 0 (no hardcoded 80 kg fallback)
+    expect(rptBodyLoadFor({ unit: 'kg', bodyweight: [] }, WEIGHTED_PULLUP, session('2026-10-15', []))).toBe(0)
+    // Months-old weigh-in (6.5 months prior) and post-dated weigh-in (only reading is after session)
+    expect(rptBodyLoadFor(S, WEIGHTED_PULLUP, session('2026-10-15', []))).toBe(80)
+    const postDated = { unit: 'kg', bodyweight: [{ d: '2026-11-10', w: 83, t: 200 }] }
+    expect(rptBodyLoadFor(postDated, WEIGHTED_PULLUP, session('2026-10-01', []))).toBe(83)
   })
 })
 
@@ -54,6 +111,59 @@ describe('bodyweightFor: the weigh-in a session was done at', () => {
   it('0 with no weigh-ins at all', () => {
     expect(bodyweightFor(session('2026-10-04', []), { bodyweight: [] })).toBe(0)
     expect(bodyweightFor(session('2026-10-04', []), {})).toBe(0)
+  })
+
+  it('invalidates cached weigh-ins on in-place editWeighIn and multi-reading removeWeighIn', () => {
+    const state = { unit: 'kg', bodyweight: [{ d: '2026-10-01', w: 80, t: 100 }] }
+    expect(bodyweightFor(session('2026-10-01', []), state)).toBe(80)
+
+    // In-place edit keeps state.bodyweight identity and length === 1
+    const refBefore = state.bodyweight
+    editWeighIn(state, '2026-10-01', '0', { w: 72 }, 200)
+    expect(state.bodyweight).toBe(refBefore)
+    expect(state.bodyweight).toHaveLength(1)
+    expect(bodyweightFor(session('2026-10-01', []), state)).toBe(72)
+
+    // Second reading on the same day under 'last' mode, then removed in place (length stays 1)
+    state.bwDaily = 'last'
+    const r2 = addWeighIn(state, { d: '2026-10-01', at: '20:00', w: 75, t: 300 })
+    expect(state.bodyweight).toHaveLength(1)
+    expect(bodyweightFor(session('2026-10-01', []), state)).toBe(75)
+
+    const undo = removeWeighIn(state, '2026-10-01', r2.id, 400)
+    expect(state.bodyweight).toHaveLength(1)
+    expect(bodyweightFor(session('2026-10-01', []), state)).toBe(72)
+
+    restoreWeighIn(state, undo, 500)
+    expect(bodyweightFor(session('2026-10-01', []), state)).toBe(75)
+  })
+
+  it('reuses cached sorted weigh-ins across repeated reads when t is omitted and rebuilds only on mutation', () => {
+    const state = {
+      unit: 'kg',
+      bodyweight: [{ d: '2026-10-10', w: 82 }, { d: '2026-10-01', w: 80 }],
+    }
+    const sortSpy = vi.spyOn(Array.prototype, 'sort')
+    try {
+      expect(bodyweightFor(session('2026-10-04', []), state)).toBe(80)
+      expect(sortSpy).toHaveBeenCalledTimes(1)
+
+      // Repeated lookups on the unchanged list must hit the cache (no repeated rebuild/sort)
+      expect(bodyweightFor(session('2026-10-08', []), state)).toBe(82)
+      expect(bodyweightFor(session('2026-10-04', []), state)).toBe(80)
+      expect(sortSpy).toHaveBeenCalledTimes(1)
+
+      // In-place edit invalidates once, then the rebuilt cache is reused again
+      editWeighIn(state, '2026-10-01', '0', { w: 79 }, 200)
+      sortSpy.mockClear()
+      expect(bodyweightFor(session('2026-10-04', []), state)).toBe(79)
+      const rebuildSorts = sortSpy.mock.calls.length
+      expect(rebuildSorts).toBeGreaterThan(0)
+      expect(bodyweightFor(session('2026-10-04', []), state)).toBe(79)
+      expect(sortSpy).toHaveBeenCalledTimes(rebuildSorts)
+    } finally {
+      sortSpy.mockRestore()
+    }
   })
 })
 
@@ -105,5 +215,12 @@ describe('volume with the switch', () => {
     expect(workoutVolume(pullups)).toBe(50)
     expect(pullups.vol).toBe(0)
     expect(exerciseHistory(S, PULLUP).best).toBe(exerciseHistory(profile(false, [pullups]), PULLUP).best)
+  })
+
+  it('excludes 1755 ("weighted tricep dips", seated bench dip) from bodyweight volume under both settings', () => {
+    const w1755 = session('2026-10-01', [{ id: WEIGHTED_TRICEP_DIPS, target: { sets: 1, reps: 10 }, sets: [done(10, 10)] }])
+    expect(sessionVolume(w1755, profile(false, [w1755]))).toBe(100)
+    expect(sessionVolume(w1755, profile(true, [w1755]))).toBe(100)
+    expect(lifetimeVolume(profile(true, [w1755]))).toBe(100)
   })
 })

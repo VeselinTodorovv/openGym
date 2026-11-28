@@ -26,6 +26,8 @@ import { isPyramid } from './pyramid.js'
 import { backoffAt, RPT_RAMPS, RPT_DEFAULT_RAMP, RPT_RIR_MIN, RPT_RIR_MAX, clampRptRir, defaultRptRirs, isDefaultRptRirs, rptRampOf, rptTargetRirs } from './backoff.js'
 import { ownedWeightsFor, ownedKindFor, ownedUp, ownedDeload, ownedAround } from './dumbbells.js'
 import { rirOf } from './effort.js'
+import { isRptCalisthenics, rptBodyLoadFor } from './bw-load.js'
+import { todayISO } from './format.js'
 
 export const POLICIES = ['off', 'linear', 'greyskull', 'double', 'steady', 'triple', 'rpt', 'undulating', 'density', 'ladder', 'time']
 
@@ -192,7 +194,11 @@ const positiveGridAround = (ideal, step, maxWeight, strictLower) => {
  */
 // `owned`, when given, is the sorted list of weights the lifter can load (a dumbbell inventory,
 // lib/dumbbells.js): candidates come from it instead of from the step's grid.
-export function selectDeloadCandidate({ currentWeight, targetWeight, targetReps, step, factor = DELOAD_FACTOR, reps, repsMin, perSide = false, owned = null }) {
+export function selectDeloadCandidate({
+  currentWeight, targetWeight, targetReps, step, factor = DELOAD_FACTOR,
+  reps, repsMin, perSide = false, owned = null,
+  bwThen = 0, bwNow = 0, allowZero = false
+}) {
   const current = Number(currentWeight)
   const baseWeight = Number(targetWeight)
   const baseReps = Number(targetReps)
@@ -203,17 +209,32 @@ export function selectDeloadCandidate({ currentWeight, targetWeight, targetReps,
   const bottom = range ? range.repsMin : top
   const repValues = []
   for (let r = top; r >= bottom; r -= stride) repValues.push(r)
-  const target1RM = deloadTarget1RM(baseWeight, upper, factor, perSide)
-  if (!(current > 0) || target1RM == null || !repValues.length || !(step > 0)) return null
+  const sys = !perSide && Number(bwThen) > 0 && Number(bwNow) > 0
+  const bodyThen = sys ? Number(bwThen) : 0
+  const bodyNow = sys ? Number(bwNow) : 0
+  const canZero = sys && allowZero === true
+  const effectiveBase = sys && baseWeight > 0 ? bodyThen + baseWeight : baseWeight
+  const target1RM = deloadTarget1RM(effectiveBase, upper, factor, perSide)
+  if (!(current > 0 || (canZero && current === 0)) || target1RM == null || !repValues.length || !(step > 0)) return null
 
   const candidates = []
   repValues.forEach(candidateReps => {
-    const ideal = target1RM / (1 + (perSide ? candidateReps / 2 : candidateReps) / 30)
+    const repEff = perSide ? candidateReps / 2 : candidateReps
+    const idealTotal = target1RM / (1 + repEff / 30)
+    const ideal = sys ? Math.max(0, idealTotal - bodyNow) : idealTotal
     const allowCurrent = repsMin != null && candidateReps < upper
     const grid = owned ? ownedAround(ideal, owned, current, !allowCurrent) : positiveGridAround(ideal, step, current, !allowCurrent)
-    if (allowCurrent && !grid.includes(current)) grid.push(current)
+    if (canZero) {
+      const zeroAllowed = allowCurrent ? current >= -1e-9 : current > 1e-9
+      const firstPos = owned && owned.length ? owned[0] : step
+      if (zeroAllowed && ideal <= firstPos + 1e-9 && !grid.some(v => Math.abs(v) <= 1e-9)) {
+        grid.unshift(0)
+      }
+    }
+    if (allowCurrent && (current > 0 || canZero) && !grid.some(v => Math.abs(v - current) <= 1e-9)) grid.push(current)
     grid.forEach(candidateWeight => {
-      const epley = epley1RM(candidateWeight, perSide ? candidateReps / 2 : candidateReps)
+      const epley = epley1RM((sys ? bodyNow : 0) + candidateWeight, repEff)
+      if (epley == null) return
       candidates.push({
         weight: candidateWeight,
         reps: candidateReps,
@@ -229,7 +250,9 @@ export function selectDeloadCandidate({ currentWeight, targetWeight, targetReps,
   // load is safer than rounding it up to one step; it is an explicit, deterministic fallback.
   if (!candidates.length) {
     repValues.forEach(candidateReps => {
-      const epley = epley1RM(current, perSide ? candidateReps / 2 : candidateReps)
+      const repEff = perSide ? candidateReps / 2 : candidateReps
+      const epley = epley1RM((sys ? bodyNow : 0) + current, repEff)
+      if (epley == null) return
       candidates.push({
         weight: current,
         reps: candidateReps,
@@ -303,7 +326,7 @@ function loadOf(entry, sets) {
   return loaded.length ? Math.min(...loaded) : 0
 }
 
-export function readSession(entry, fallback) {
+export function readSession(entry, fallback, { S = null, priorBelt = false } = {}) {
   const target = (entry && entry.target) || fallback || {}
   const mode = modeOf({ ...target, id: entry && entry.id })
   // Warm-up rows are prep, not the session: one filtered read beats guarding every consumer
@@ -364,9 +387,16 @@ export function readSession(entry, fallback) {
     firstRow: true,
   } : null
   const baseWeight = loadOf(entry, sets)
-  const isRpt = mode === 'reps'
-    && !!(entry?.target?.rpt || Array.isArray(entry?.target?.rowWeights) || (target.prog || fallback?.prog) === 'rpt')
-    && !(isBw(mergedCfg) && baseWeight <= 0 && !(Number(target.weight) > 0))
+  // `rpt` stamps `entry.target.rpt` (and pre-reactive `rpt` sessions stamped `target.rowWeights`,
+  // which no other policy writes). Trusting that stamp keeps a `0 kg` deloaded belt session graded
+  // by Set 1; unstamped entries fall back to config/routine `prog === 'rpt'` unless unloaded `isBw`.
+  const stampedRpt = !!entry?.target?.rpt || Array.isArray(entry?.target?.rowWeights)
+  const isRpt = mode === 'reps' && (
+    stampedRpt || (
+      (target.prog || fallback?.prog) === 'rpt'
+      && !(isBw(mergedCfg) && baseWeight <= 0 && !(Number(target.weight) > 0) && !(Number(fallback?.weight) > 0) && !(Number(entry?.planned?.weight) > 0))
+    )
+  )
   if (isRpt) {
     const plannedSpec = entry?.planned || fallback || target
     const range = normalizeRepRange(
@@ -375,8 +405,16 @@ export function readSession(entry, fallback) {
       repStep(mergedCfg)
     )
     const prescribedTop = Number(entry?.target?.weight) || 0
-    const harderAttempt = prescribedTop > 0 && topSet
-      && (assistedEntry ? topSet.w < prescribedTop - 0.05 : topSet.w > prescribedTop + 0.05)
+    const zeroTopPrescribed = !assistedEntry
+      && !!entry?.target?.rpt
+      && entry?.target?.weight === 0
+      && isRptCalisthenics(mergedCfg, S)
+      && (priorBelt || Number(entry?.planned?.weight) > 0 || Number(fallback?.weight) > 0)
+    const harderAttempt = topSet && (
+      prescribedTop > 0
+        ? (assistedEntry ? topSet.w < prescribedTop - 0.05 : topSet.w > prescribedTop + 0.05)
+        : (zeroTopPrescribed && topSet.w > 0.05)
+    )
     const hitMin = !!(topSet && topSet.r >= range.repsMin)
     const weight = topSet
       ? (harderAttempt && !hitMin ? prescribedTop : topSet.w)
@@ -432,6 +470,7 @@ export function sessionsFor(S, exId, fallback, rid) {
 
 function sessionsIn(S, exId, fallback, rid) {
   const out = []
+  let priorBelt = false
   ;(S.workouts || []).forEach(w => {
     const entry = (w.entries || []).find(e => e && e.id === exId && (!rid || entryRoutineId(w, e) === rid))
     if (!entry) return
@@ -443,7 +482,16 @@ function sessionsIn(S, exId, fallback, rid) {
     if (entryExcluded(w, entry)) return
     if (!entry.sets.some(s => s.done && !isWarmupRow(s))) return
     const slot = entryRoutineId(w, entry)
-    out.push({ d: w.d, ...(slot ? { rid: slot } : {}), ...(entry.planned ? { planned: entry.planned } : {}), ...readSession(entry, fallback) })
+    const read = readSession(entry, fallback, { S, priorBelt })
+    if (Number(read.weight) > 0 || Number(read.target?.weight) > 0 || Number(entry.planned?.weight) > 0) priorBelt = true
+    out.push({
+      d: w.d,
+      ...(Number.isFinite(w.start) ? { start: w.start } : {}),
+      ...(Number(w.bw) > 0 ? { bw: Number(w.bw) } : {}),
+      ...(slot ? { rid: slot } : {}),
+      ...(entry.planned ? { planned: entry.planned } : {}),
+      ...read
+    })
   })
   return out
 }
@@ -596,6 +644,22 @@ export function densityRestOf(S, cfg) {
  * planned sessions from the last session, in which case the rows keep last time's (see
  * startsFromLast in session-start.js).
  */
+/**
+ * Stateless `0 kg` belt-continuity check: true strictly under the CURRENT resolved `rpt` policy
+ * for an eligible pull-up, chin-up, or bar/ring dip that has belt load in its plan or history.
+ * Never activates from `last.target.rpt` alone, so switching to `double`/`linear` exits cleanly,
+ * and exercises only ever done at unweighted bodyweight stay on `climbsReps`.
+ */
+export function isZeroBeltLoad(cfg, sessions = [], currentPolicy = null, S = null) {
+  if (currentPolicy !== 'rpt') return false
+  if (!cfg || modeOf(cfg) !== 'reps' || isAssisted(cfg) || cfg.bodyweight === false) return false
+  if (!isRptCalisthenics(cfg, S)) return false
+  if (Number(cfg.weight) > 0) return true
+  return Array.isArray(sessions) && sessions.some(s =>
+    Number(s?.weight) > 0 || Number(s?.target?.weight) > 0 || Number(s?.planned?.weight) > 0
+  )
+}
+
 export function nextPrescription(S, cfg, routine, opts = {}) {
   // An exercise kept per gym (#988, lib/gym-split.js) progresses from this gym's (or brand's)
   // sessions only: 15 kg on one cable stack says nothing about the next weight on another.
@@ -631,9 +695,13 @@ export function nextPrescription(S, cfg, routine, opts = {}) {
 
 
   // The routine's own sessions of this exercise, or the exercise's whole history when the
-  // routine has none yet (issue #216) — see sessionsFor.
-  const sessions = sessionsFor(S, cfg.id, cfg, routine?.id).filter(s => s.mode === mode)
+  // routine has none yet (issue #216) — see sessionsFor. Pass resolved `rpt` on fallback so
+  // routine-inherited `rpt` grades legacy unstamped sessions consistently.
+  const rpt = policy === 'rpt' && mode === 'reps'
+  const readFallback = rpt && !cfg.prog ? { ...cfg, prog: 'rpt' } : cfg
+  const sessions = sessionsFor(S, cfg.id, readFallback, routine?.id).filter(s => s.mode === mode)
   const last = sessions[sessions.length - 1]
+  const zeroBelt = isZeroBeltLoad(cfg, sessions, policy, S)
   // Triple progression starts a cycle at the base sets and the bottom of the range, so its first
   // session does too; the weight is still the plan's.
   const triple = policy === 'triple' && mode === 'reps'
@@ -644,7 +712,6 @@ export function nextPrescription(S, cfg, routine, opts = {}) {
   const steady = policy === 'steady' && mode === 'reps'
   const rangeS = steady ? normalizeRepRange(cfg.reps || last?.goal || 10, cfg.repsMin, repStep(cfg)) : null
   // "Top set & back-offs" (`rpt`): Set 1 climbs the range, later sets adjust live from reps & effort.
-  const rpt = policy === 'rpt' && mode === 'reps'
   const rangeR = rpt ? normalizeRepRange(cfg.reps || last?.goal || 10, cfg.repsMin, repStep(cfg)) : null
   if (policy === 'ladder' && mode === 'reps') return ladderPrescription(S, cfg, last, policy)
   if (policy === 'undulating' && mode === 'reps') {
@@ -654,7 +721,8 @@ export function nextPrescription(S, cfg, routine, opts = {}) {
   if (!last) {
     if (rpt) {
       const conf = (S.exWeights || {})[cfg.id]
-      const startW = conf && conf.w > 0 ? conf.w : (cfg.weight > 0 ? cfg.weight : 0)
+      const ignoreConf = isRptCalisthenics(cfg, S) && isBw(cfg) && !(Number(cfg.weight) > 0)
+      const startW = !ignoreConf && conf && conf.w > 0 ? conf.w : (cfg.weight > 0 ? cfg.weight : 0)
       if (isBw(cfg) && !(startW > 0)) return { policy, kind: 'first', why: ['Nothing logged yet, so this session sets the baseline.'] }
       return {
         policy, kind: 'first',
@@ -689,11 +757,12 @@ export function nextPrescription(S, cfg, routine, opts = {}) {
     // session was built from: the same edit that turned 3 × 5 @ 100 into 3 × 10 @ 70 set 70,
     // and 102.5 × 10 is a load never lifted for those reps. A routine whose weight nobody
     // touched still carries the one it was created with, so there the history decides.
-    const set = cfg.weight > 0 && last.planned && (last.planned.weight ?? null) !== cfg.weight ? { weight: cfg.weight } : null
+    const editedZeroBelt = zeroBelt && cfg.weight === 0 && Number(last.planned?.weight) > 0
+    const set = (cfg.weight > 0 || editedZeroBelt) && last.planned && (last.planned.weight ?? null) !== cfg.weight ? { weight: cfg.weight } : null
     if (mode === 'time') return { policy, kind: 'hold', ...set, sec: cfg.sec || last.goal || undefined, why }
-    if (!set && last.weight <= 0 && climbsReps(cfg)) return { policy, kind: 'hold', weight: 0, reps: cfg.reps || undefined, why }
+    if (!set && last.weight <= 0 && climbsReps(cfg) && !zeroBelt) return { policy, kind: 'hold', weight: 0, reps: cfg.reps || undefined, why }
     // A loaded lift logged at 0 had no weight typed in (see below): the plan's, if it has one.
-    const held = set || (last.weight > 0 ? { weight: last.weight } : cfg.weight > 0 ? { weight: cfg.weight } : {})
+    const held = set || (last.weight > 0 || (zeroBelt && last.weight === 0) ? { weight: last.weight } : cfg.weight > 0 ? { weight: cfg.weight } : {})
     if (triple) {
       // The base sets, at the reps managed (as double progression aims), or the bottom with a
       // new weight. Sets added under the old plan say nothing about the new set range.
@@ -735,8 +804,8 @@ export function nextPrescription(S, cfg, routine, opts = {}) {
   // "deload your push-ups to 2.5 kg" is not advice. Progress in reps instead. This runs ahead
   // of the individual policies because it is true for all of them. The trigger is work with no
   // load to enter logged without one (climbsReps): a dip done with a belt has a load to progress
-  // and belongs on the normal policies.
-  if (w <= 0 && climbsReps(cfg)) {
+  // and belongs on the normal policies (including at 0 kg under `zeroBelt`).
+  if (w <= 0 && climbsReps(cfg) && !zeroBelt) {
     const goal = last.goal || cfg.reps || 0
     // The set count this has reached: the plan's, or more once the ceiling below added sets.
     // Read off the last session's target, or the added set lasted one session and the next
@@ -767,7 +836,7 @@ export function nextPrescription(S, cfg, routine, opts = {}) {
   // 0 kg. Climbing its reps as though it were a push-up turned a 2 × 10 bench into 2 × 11, 12…
   // There is nothing to progress from, so it asks for the weight: the plan's, when it has one.
   // Only a bar, a bell, a stack or a sled gets here; an ab wheel at 0 climbed reps above.
-  if (w <= 0) {
+  if (w <= 0 && !zeroBelt) {
     return { policy, kind: 'hold', ...(cfg.weight > 0 ? { weight: cfg.weight } : {}), ...(rpt ? { reps: rangeR.repsMin } : {}), why: ['No weight logged last time. Enter what you lift and progression takes it from there.'] }
   }
 
@@ -782,6 +851,7 @@ export function nextPrescription(S, cfg, routine, opts = {}) {
     const target = {
       ...cfg,
       ...previous,
+      id: cfg.id,
       weight: previous.weight ?? cfg.weight,
       reps: previous.reps ?? cfg.reps,
       repsMin: previous.repsMin ?? cfg.repsMin,
@@ -792,10 +862,15 @@ export function nextPrescription(S, cfg, routine, opts = {}) {
       side: previous.side ?? cfg.side,
       intensifier: previous.intensifier ?? cfg.intensifier
     }
-    // Rest-pause rows have burst reps rather than an independent rep prescription. Warm-up rows
-    // are already removed by readSession; bodyweight (including added-weight bodyweight) stays
-    // on the ordinary non-load progression path.
-    if (isBw(target) || target.intensifier?.type === 'restpause') return null
+    if (target.intensifier?.type === 'restpause') return null
+    const perSide = isPerSide(target)
+    const nowRef = S.active || { d: opts.today || todayISO() }
+    const bwThen = policy === 'rpt' && !perSide ? rptBodyLoadFor(S, target, last) : 0
+    const bwNow = policy === 'rpt' && !perSide ? rptBodyLoadFor(S, target, nowRef) : 0
+    const sys = bwThen > 0 && bwNow > 0
+    // Rest-pause rows have burst reps rather than an independent rep prescription. Non-`rpt`
+    // bodyweight (and `rpt` without weigh-ins) stays on the ordinary non-load / belt-only path.
+    if (isBw(target) && !sys) return null
     const deloadReps = policy === 'rpt' ? rangeR.reps : target.reps
     const deloadRepsMin = policy === 'rpt'
       ? rangeR.repsMin
@@ -808,8 +883,11 @@ export function nextPrescription(S, cfg, routine, opts = {}) {
       factor: deloadFactorOf(cfg),
       reps: deloadReps,
       repsMin: deloadRepsMin,
-      perSide: isPerSide(target),
-      owned
+      perSide,
+      owned,
+      bwThen: sys ? bwThen : 0,
+      bwNow: sys ? bwNow : 0,
+      allowZero: sys
     })
     if (!candidate) return null
     const held = candidate.weight >= w
@@ -884,6 +962,15 @@ export function nextPrescription(S, cfg, routine, opts = {}) {
     const prescribedTop = Number(last.target?.weight) || 0
     const atTopLoad = !(prescribedTop > 0) || (set1 && (assisted ? set1.w <= prescribedTop + 0.05 : set1.w >= prescribedTop - 0.05))
     if (stalls >= deloadAt) {
+      if (zeroBelt && w <= 0) {
+        return {
+          policy,
+          kind: 'hold',
+          weight: 0,
+          reps: bottom,
+          why: ['Stuck for {0} sessions. Hold {1} {2} and use {3} reps.', stalls, 0, unit, bottom]
+        }
+      }
       const selected = epleyDeload()
       if (selected) return selected
       const dw = easier(w)
@@ -895,7 +982,7 @@ export function nextPrescription(S, cfg, routine, opts = {}) {
       }
     }
     if (!set1 || !atTopLoad) {
-      const holdW = set1 && set1.w > 0 ? set1.w : w
+      const holdW = set1 && (set1.w > 0 || (zeroBelt && set1.w === 0)) ? set1.w : w
       const aim = set1 && set1.r >= bottom
         ? Math.min(top, Math.max(bottom, set1.r >= top ? top : set1.r + step))
         : bottom
@@ -1146,7 +1233,7 @@ function undulatingPrescription(S, cfg, { policy, inc, unit, owned, assisted }) 
  * (history.js barFloor), which the re-ramped warm-ups never go under. `assisted` (exercises.js
  * isAssisted): an assistance machine, whose warm-ups ramp down from more help instead.
  */
-export function applyPrescription(sets, p, step = 2.5, floor = 0, assisted = false) {
+export function applyPrescription(sets, p, step = 2.5, floor = 0, assisted = false, opts) {
   // A first session has nothing to prescribe from, except triple/steady/rpt starting their range or back-offs.
   if (!p || p.kind === 'off' || (p.kind === 'first' && !p.rowReps && !p.rowWeights && !(p.policy === 'rpt' && p.reps != null))) return sets
   const out = sets.map(s => {
@@ -1183,7 +1270,7 @@ export function applyPrescription(sets, p, step = 2.5, floor = 0, assisted = fal
   if (p.sets > workRows.length) {
     // An all-warm-up entry has no work row to seed growth from - growing warm-up copies
     // would both invent work and never terminate the loop. Leave the entry untouched.
-    if (!workRows.length) return rerampWarmups(out, step, floor, assisted)
+    if (!workRows.length) return rerampWarmups(out, step, floor, assisted, undefined, opts)
     const seed = workRows[workRows.length - 1]
     // A freshly appended row hasn't been performed, so it never inherits a seed's already-
     // logged drops/clusters — that would invent extra work the row never actually did. Its
@@ -1226,5 +1313,5 @@ export function applyPrescription(sets, p, step = 2.5, floor = 0, assisted = fal
   }
   // Last, because the work rows now carry their final weight: the warm-up block ramps toward
   // what you are actually about to lift, not toward what you lifted last time.
-  return rerampWarmups(out, step, floor, assisted)
+  return rerampWarmups(out, step, floor, assisted, undefined, opts)
 }

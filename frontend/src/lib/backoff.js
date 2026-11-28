@@ -92,14 +92,16 @@ export function applyBackoff(rows, step) {
  * lands right back on `prev` does it step down by one increment, while never crossing under
  * `floor` (the empty bar) or the lightest loadable step/bell/pin, and never above `prev`.
  */
-export function snapBackoff(raw, prev, grid = 2.5, floor = 0) {
+export function snapBackoff(raw, prev, grid = 2.5, floor = 0, { allowZero = false } = {}) {
   const p = Number(prev) || 0
   if (!(p > 0)) return 0
   const fl = Math.max(0, Number(floor) || 0)
+  const canZero = allowZero === true && !(fl > 0)
   const r = Math.min(p, Math.max(0, Number(raw) || 0))
 
   if (Array.isArray(grid) && grid.length) {
-    const cands = grid.filter(x => x > 0 && x <= p + 1e-6 && (fl > 0 ? x >= fl - 1e-6 : true))
+    const pos = grid.filter(x => x > 0 && x <= p + 1e-6 && (fl > 0 ? x >= fl - 1e-6 : true))
+    const cands = canZero ? [0, ...pos] : pos
     if (!cands.length) return p
     let w = cands.reduce((best, x) => {
       const dx = Math.abs(x - r), db = Math.abs(best - r)
@@ -115,12 +117,12 @@ export function snapBackoff(raw, prev, grid = 2.5, floor = 0) {
   if (typeof grid === 'function') {
     const minW = Math.min(p, fl)
     const w = Number(grid(r, p))
-    if (!Number.isFinite(w) || !(w > 0)) return minW > 0 ? minW : p
+    if (!Number.isFinite(w) || (canZero ? w < 0 : !(w > 0))) return minW > 0 ? minW : p
     return tidy3(Math.max(minW, Math.min(p, w)))
   }
 
   const step = Number(grid) > 0 ? Number(grid) : 2.5
-  const minW = Math.min(p, fl > 0 ? fl : step)
+  const minW = Math.min(p, fl > 0 ? fl : (canZero ? 0 : step))
   const low = roundToStep(Math.floor(r / step) * step, step)
   const high = roundToStep(Math.ceil(r / step) * step, step)
   const cands = [...new Set([low, high])].filter(x => x <= p + 1e-6)
@@ -209,11 +211,11 @@ const setRirOf = s =>
  */
 export function reactiveNextWeight(
   { w, r, rir } = {},
-  { currentRir = 2, nextRir = 1, repsMin = 6, repsMax = 10, grid = 2.5, floor = 0 } = {}
+  { currentRir = 2, nextRir = 1, repsMin = 6, repsMax = 10, grid = 2.5, floor = 0, bw = 0 } = {}
 ) {
   const weight = Number(w) || 0
   const reps = Number(r) || 0
-  if (!(weight > 0) || !(reps > 0)) return weight
+  if (!(weight > 0) || !(reps > 0)) return Math.max(0, weight)
   const minR = Math.max(1, Number(repsMin) || 6)
   const maxR = Math.max(minR, Number(repsMax) || minR)
   const loggedRir = rir != null && Number.isFinite(Number(rir))
@@ -227,8 +229,16 @@ export function reactiveNextWeight(
   if (predictedReps >= minR + cushion - 1e-9) return weight
 
   const nextFailReps = Math.max(1, reps + loggedRir - fatigueReps)
-  const e1rmNext = weight * (1 + nextFailReps / 30)
   const aimReps = span > 0 ? Math.min(maxR, Math.max(minR + Math.min(1, span), (minR + maxR) / 2)) : minR
+  const bodyW = Number(bw) > 0 ? Number(bw) : 0
+  if (bodyW > 0) {
+    const totalW = bodyW + weight
+    const e1rmNext = totalW * (1 + nextFailReps / 30)
+    const totalRaw = Math.max(totalW * 0.65, e1rmNext / (1 + (aimReps + targetRir) / 30))
+    const raw = Math.max(0, totalRaw - bodyW)
+    return snapBackoff(raw, weight, grid, floor, { allowZero: !(Number(floor) > 0) })
+  }
+  const e1rmNext = weight * (1 + nextFailReps / 30)
   const raw = Math.max(weight * 0.65, e1rmNext / (1 + (aimReps + targetRir) / 30))
   return snapBackoff(raw, weight, grid, floor)
 }
@@ -279,12 +289,14 @@ export function applyReactiveRpt(rows, fromIdx, spec, side) {
     return next
   }
 
-  if (!source.done || !(Number(source.w) > 0)) return rows
+  const srcW = Number(source.w) || 0
+  const allowZeroSource = (Number(spec.bw) > 0 || spec.canZeroManual === true) && Number(source.w) === 0 && Number(source.r) > 0
+  if (!source.done || (!(srcW > 0) && !allowZeroSource)) return rows
   const minR = Math.max(1, Number(spec.repsMin) || 6)
   const maxR = Math.max(minR, Number(spec.reps) || minR)
   const nextW = reactiveNextWeight(
-    { w: source.w, r: source.r, rir: setRirOf(source) },
-    { currentRir, nextRir, repsMin: minR, repsMax: maxR, grid: spec.grid, floor: spec.floor }
+    { w: srcW, r: source.r, rir: setRirOf(source) },
+    { currentRir, nextRir, repsMin: minR, repsMax: maxR, grid: spec.grid, floor: spec.floor, bw: spec.bw }
   )
   for (let p = pos + 1; p < workIndices.length; p++) {
     const idx = workIndices[p]

@@ -2,12 +2,14 @@ import { describe, it, expect } from 'vitest'
 import {
   POLICIES, POLICIES_FOR, POLICY_NAME, POLICY_DESC, DELOAD_AFTER,
   clampRptRir, defaultRptRirs, isDefaultRptRirs, rptRampOf, rptTargetRirs, rptTopMinRirOf,
-  nextPrescription, readSession, stallCount, sessionsFor,
+  nextPrescription, readSession, stallCount, sessionsFor, selectDeloadCandidate, isZeroBeltLoad,
 } from './progression.js'
 import { isBackoff, snapBackoff, reactiveNextWeight, applyReactiveRpt } from './backoff.js'
 import { backoffGrid, withPlatePairs } from './plates.js'
 import { withDumbbells, withStack } from './dumbbells.js'
 import { buildSessionEntries, buildPlannedEntry, plannedConfigOf, projectedRoutineSlot } from './session-start.js'
+import { buildSets, rerampWarmups, liveReramp } from './history.js'
+import { editWeighIn, removeWeighIn } from './weigh-ins.js'
 import { buildWidgetSnapshot } from './widgets.js'
 import { finishCompare } from './finish-compare.js'
 import { buildCompletedWorkout } from './finish-workout.js'
@@ -777,5 +779,666 @@ describe('Exhaustive stress, property invariants, multi-week simulation, and pro
     const todayWidgetLines = snap.days[0].exercises.map(x => x.line)
     expect(todayWidgetLines[0]).toContain('190 lb')
     expect(todayWidgetLines[3]).toContain('+12.5 kg')
+  })
+})
+
+describe('Phase 1: Weighted calisthenics system-mass RPT & 0 kg belt continuity', () => {
+  const PULLUP = '0652'          // eq: 'body weight'
+  const WEIGHTED_PULLUP = '0841' // eq: 'weighted'
+  const CHEST_DIP = '0251'       // eq: 'body weight'
+  const WEIGHTED_DIP = '3313'    // eq: 'weighted'
+
+  it('computes system-mass reactive drops when weigh-ins exist and preserves exact belt-only behavior at bw = 0', () => {
+    // 80 kg BW + 20 kg x 8 @ RPE 8 (loggedRir = 2, nextRir = 1, 6-10) -> stays at 20 kg
+    expect(reactiveNextWeight(
+      { w: 20, r: 8, rir: 2 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: 2.5, floor: 0, bw: 80 }
+    )).toBe(20)
+
+    // 80 kg BW + 20 kg x 6 @ RPE 9 (loggedRir = 1, nextRir = 1, 6-10) -> 12.5 kg (vs 17.5 kg at bw = 0)
+    expect(reactiveNextWeight(
+      { w: 20, r: 6, rir: 1 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: 2.5, floor: 0, bw: 80 }
+    )).toBe(12.5)
+    expect(reactiveNextWeight(
+      { w: 20, r: 6, rir: 1 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: 2.5, floor: 0, bw: 0 }
+    )).toBe(17.5)
+
+    // 80 kg BW + 5 kg x 6 @ RPE 9.5 -> drops all the way to 0 kg (vs 2.5 kg at bw = 0)
+    expect(reactiveNextWeight(
+      { w: 5, r: 6, rir: 0.5 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: 2.5, floor: 0, bw: 80 }
+    )).toBe(0)
+    expect(reactiveNextWeight(
+      { w: 5, r: 6, rir: 0.5 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: 2.5, floor: 0, bw: 0 }
+    )).toBe(2.5)
+
+    // 80 kg BW + 2.5 kg x 6 @ RPE 9 -> drops cleanly to 0 kg (vs stuck at 2.5 kg when bw = 0)
+    expect(reactiveNextWeight(
+      { w: 2.5, r: 6, rir: 1 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: 2.5, floor: 0, bw: 80 }
+    )).toBe(0)
+    expect(reactiveNextWeight(
+      { w: 2.5, r: 6, rir: 1 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: 2.5, floor: 0, bw: 0 }
+    )).toBe(2.5)
+
+    // 180 lb BW + 45 lb dip x 6 @ RPE 9 (5 lb step) -> 25 lb (vs 40 lb at bw = 0)
+    expect(reactiveNextWeight(
+      { w: 45, r: 6, rir: 1 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: 5, floor: 0, bw: 180 }
+    )).toBe(25)
+    expect(reactiveNextWeight(
+      { w: 45, r: 6, rir: 1 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: 5, floor: 0, bw: 0 }
+    )).toBe(40)
+
+    // Already at 0 kg added load -> stays 0 kg (never negative)
+    expect(reactiveNextWeight(
+      { w: 0, r: 6, rir: 0 },
+      { currentRir: 1, nextRir: 0, repsMin: 6, repsMax: 10, grid: 2.5, floor: 0, bw: 80 }
+    )).toBe(0)
+  })
+
+  it('aligns allowZero across numeric steps, owned bells, and custom plate inventories with and without weigh-ins', () => {
+    // Owned bells [8, 12, 16]: drops 8 -> 0 with bw = 80, holds 8 with bw = 0
+    expect(reactiveNextWeight(
+      { w: 8, r: 6, rir: 0.5 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: [8, 12, 16], floor: 0, bw: 80 }
+    )).toBe(0)
+    expect(reactiveNextWeight(
+      { w: 8, r: 6, rir: 0.5 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: [8, 12, 16], floor: 0, bw: 0 }
+    )).toBe(8)
+
+    // Custom plate inventory (only 2.5 kg and 5 kg plates, no 1.25 kg microplates) on Weighted Pull-Up ('single' stack, base = 0)
+    const stPlates = { unit: 'kg', effort: 'rpe', plates: { kg: { 2.5: 2, 5: 2, _ts: 1 } }, workouts: [], routines: [] }
+    const pullCfg = { id: WEIGHTED_PULLUP, sets: 3, reps: 10, repsMin: 6, weight: 5, prog: 'rpt' }
+
+    // With weigh-in (bw = 80 -> allowZero = true): both 5 kg and 2.5 kg can drop all the way to 0 kg
+    const gridWithBw = backoffGrid(stPlates, pullCfg, { allowZero: true })
+    expect(reactiveNextWeight(
+      { w: 2.5, r: 6, rir: 1 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: gridWithBw, floor: 0, bw: 80 }
+    )).toBe(0)
+    expect(reactiveNextWeight(
+      { w: 5, r: 6, rir: 0.5 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: gridWithBw, floor: 0, bw: 80 }
+    )).toBe(0)
+
+    // With NO weigh-in (bw = 0 -> allowZero = false): 5 kg drops to 2.5 kg and 2.5 kg holds 2.5 kg (never 0 kg)
+    const gridNoBw = backoffGrid(stPlates, pullCfg, { allowZero: false })
+    expect(reactiveNextWeight(
+      { w: 5, r: 6, rir: 0.5 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: gridNoBw, floor: 0, bw: 0 }
+    )).toBe(2.5)
+    expect(reactiveNextWeight(
+      { w: 2.5, r: 6, rir: 0 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: gridNoBw, floor: 0, bw: 0 }
+    )).toBe(2.5)
+  })
+
+  it('handles 1-for-10 failure typos via live correction while preserving manual and completed rows', () => {
+    // 80 kg BW + 20 kg x 1 @ RPE 10 -> 0 kg at 1 RIR, and 2.5 kg (~1.58 kg raw) at 0 RIR
+    expect(reactiveNextWeight(
+      { w: 20, r: 1, rir: 0 },
+      { currentRir: 2, nextRir: 1, repsMin: 6, repsMax: 10, grid: 2.5, floor: 0, bw: 80 }
+    )).toBe(0)
+    expect(reactiveNextWeight(
+      { w: 20, r: 1, rir: 0 },
+      { currentRir: 1, nextRir: 0, repsMin: 6, repsMax: 10, grid: 2.5, floor: 0, bw: 80 }
+    )).toBe(2.5)
+
+    // Live correction on 4-set RPT: Set 2 open, Set 3 manual (17.5 kg), Set 4 open
+    const spec = { rirs: [2, 1, 1, 0], repsMin: 6, reps: 10, grid: 2.5, floor: 0, bw: 80 }
+    const afterTypo = applyReactiveRpt([
+      { w: 20, r: 1, rpe: 10, done: true },
+      { w: 20, r: 6, done: false },
+      { w: 17.5, r: 6, done: false, weightOrigin: WEIGHT_ORIGIN_MANUAL },
+      { w: 20, r: 6, done: false },
+    ], 0, spec)
+    expect(afterTypo.map(s => s.w)).toEqual([20, 0, 17.5, 0])
+
+    // Fixing Set 1 r: 1 -> 10 restores open Sets 2 & 4 to 20 kg while keeping manual Set 3 at 17.5 kg
+    const fixed = applyReactiveRpt([
+      { ...afterTypo[0], r: 10 },
+      afterTypo[1],
+      afterTypo[2],
+      afterTypo[3],
+    ], 0, spec)
+    expect(fixed.map(s => s.w)).toEqual([20, 20, 17.5, 20])
+
+    // If Set 2 was already completed (done: true at 12.5 kg), editing Set 1 never rewrites Set 2 or rows owned by Set 2
+    const withCompletedSet2 = applyReactiveRpt([
+      { w: 20, r: 10, rpe: 8, done: true },
+      { w: 12.5, r: 8, rpe: 9, done: true },
+      { w: 17.5, r: 6, done: false, weightOrigin: WEIGHT_ORIGIN_MANUAL },
+      { w: 12.5, r: 6, done: false },
+    ], 0, spec)
+    expect(withCompletedSet2.map(s => s.w)).toEqual([20, 12.5, 17.5, 12.5])
+  })
+
+  it('deloads 6-rep +30 kg stalls to +20 x 6 with system mass (rpt only), tracks 90->80 kg cuts & weigh-in edits, and leaves linear/double/steady untouched', () => {
+    // 6-rep stall on +30 kg at 80 kg BW -> +20 kg x 6 (both '0841' and belted '0652')
+    for (const id of [WEIGHTED_PULLUP, PULLUP]) {
+      const cfg = { id, sets: 3, reps: 10, repsMin: 6, weight: 30, inc: 2.5, prog: 'rpt' }
+      const rBw = rig(cfg, { bodyweight: [{ d: '2026-03-01', w: 80, t: 10 }] })
+      const rNoBw = rig(cfg, { bodyweight: [] })
+      for (let i = 0; i < 3; i++) {
+        rBw.train((s, k) => ({ r: k === 0 ? 4 : 8 }))
+        rNoBw.train((s, k) => ({ r: k === 0 ? 4 : 8 }))
+      }
+      expect(rBw.open().plan).toMatchObject({ policy: 'rpt', kind: 'deload', weight: 20, reps: 6 })
+      expect(rNoBw.open().plan).toMatchObject({ policy: 'rpt', kind: 'deload', weight: 27.5, reps: 6 })
+    }
+
+    // Direct selectDeloadCandidate check for 6-rep stall
+    expect(selectDeloadCandidate({
+      currentWeight: 30, targetWeight: 30, targetReps: 6, step: 2.5, factor: 0.9,
+      reps: 10, repsMin: 6, bwThen: 80, bwNow: 80, allowZero: true,
+    })).toMatchObject({ weight: 20, reps: 6 })
+
+    // 90 -> 80 kg bodyweight cut between stalled sessions and new prescription:
+    // Stalled at 90 + 20 = 110 kg x 6 (target1RM = 118.8, idealTotal = 99.0):
+    //   - Staying at 90 kg BW -> w_ideal = 9.0 -> 10 kg x 6
+    //   - Cutting to 80 kg BW -> w_ideal = 19.0 (< 20 strict) -> 17.5 kg x 6
+    const cutCfg = { id: WEIGHTED_PULLUP, sets: 3, reps: 10, repsMin: 6, weight: 20, inc: 2.5, prog: 'rpt' }
+    const rCut = rig(cutCfg, { bodyweight: [{ d: '2026-04-01', w: 90, t: 100 }] })
+    rCut.train((s, k) => ({ r: k === 0 ? 4 : 8 }))
+    rCut.train((s, k) => ({ r: k === 0 ? 5 : 8 }))
+    rCut.train((s, k) => ({ r: k === 0 ? 4 : 8 }))
+    expect(nextPrescription(rCut.st, cutCfg, rCut.routine, { today: '2026-04-20' })).toMatchObject({
+      kind: 'deload', weight: 10, reps: 6,
+    })
+    rCut.st = { ...rCut.st, bodyweight: [...rCut.st.bodyweight, { d: '2026-04-18', w: 80, t: 200 }] }
+    expect(nextPrescription(rCut.st, cutCfg, rCut.routine, { today: '2026-04-20' })).toMatchObject({
+      kind: 'deload', weight: 17.5, reps: 6,
+    })
+
+    // In-place editWeighIn and removeWeighIn on historical weigh-ins immediately update nextPrescription
+    const editState = {
+      unit: 'kg', effort: 'rpe', routines: [rCut.routine], exWeights: {},
+      bodyweight: [{ d: '2026-04-01', w: 90, t: 100 }],
+      workouts: rCut.st.workouts,
+    }
+    expect(nextPrescription(editState, cutCfg, rCut.routine, { today: '2026-04-20' }).weight).toBe(10)
+    editWeighIn(editState, '2026-04-01', '0', { w: 50 }, 300) // 50 + 20 = 70 * 1.2 * 0.9 = 75.6 -> idealTotal = 63 -> 13 -> 12.5 kg
+    expect(nextPrescription(editState, cutCfg, rCut.routine, { today: '2026-04-20' }).weight).toBe(12.5)
+    removeWeighIn(editState, '2026-04-01', '0', 400) // zero weigh-ins left -> belt-only 20 -> 17.5 kg
+    expect(editState.bodyweight).toEqual([])
+    expect(nextPrescription(editState, cutCfg, rCut.routine, { today: '2026-04-20' }).weight).toBe(17.5)
+
+    // Months-old (6 months prior) and post-dated weigh-in (logged after stalled sessions) both resolve cleanly
+    const oldBwState = { ...editState, bodyweight: [{ d: '2025-10-01', w: 90, t: 10 }] }
+    expect(nextPrescription(oldBwState, cutCfg, rCut.routine, { today: '2026-04-20' }).weight).toBe(10)
+    const futureBwState = { ...editState, bodyweight: [{ d: '2026-05-01', w: 90, t: 10 }] }
+    expect(nextPrescription(futureBwState, cutCfg, rCut.routine, { today: '2026-04-20' }).weight).toBe(10)
+
+    // linear, double, and steady stay 100 % unchanged even when 80 kg weigh-ins exist
+    for (const prog of ['linear', 'double', 'steady']) {
+      for (const id of [WEIGHTED_PULLUP, PULLUP]) {
+        const pCfg = { id, sets: 3, reps: 10, repsMin: 6, weight: 30, inc: 2.5, prog }
+        const withBw = rig(pCfg, { bodyweight: [{ d: '2026-03-01', w: 80, t: 10 }] })
+        const withoutBw = rig(pCfg, { bodyweight: [] })
+        for (let i = 0; i < 3; i++) {
+          withBw.train(() => ({ r: 4 }))
+          withoutBw.train(() => ({ r: 4 }))
+        }
+        expect(nextPrescription(withBw.st, pCfg, withBw.routine)).toEqual(
+          nextPrescription(withoutBw.st, pCfg, withoutBw.routine)
+        )
+      }
+    }
+  })
+
+  it('preserves routine-inherited belted pull-ups at 0 kg, exits isZeroBeltLoad on policy switch to double/linear, and handles 3 misses at 0 kg without claiming a deload', () => {
+    // Routine-inherited rpt (`routine.prog = 'rpt'`, `cfg.prog` unset, `cfg.weight = 0`) where lifter belted +2.5 kg in Session 1
+    const slotCfg = { id: PULLUP, sets: 3, reps: 10, repsMin: 6, weight: 0, inc: 2.5, warmupSets: 2 }
+    const r = rig(slotCfg, {
+      routine: { prog: 'rpt' },
+      bodyweight: [{ d: '2026-04-01', w: 80, t: 100 }],
+    })
+    // Session 1: lifter adds +2.5 kg belt x 6 @ RPE 8 -> next session holds +2.5 kg aiming for 7
+    r.train(() => ({ w: 2.5, r: 6, rpe: 8 }))
+    expect(r.open().plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 2.5, reps: 7 })
+
+    // Stall 3 sessions in a row at +2.5 kg -> deloads cleanly to 0 kg x 6, keeps target.rpt, and zeroes warm-ups!
+    r.train((s, k) => ({ w: 2.5, r: k === 0 ? 4 : 6 }))
+    r.train((s, k) => ({ w: 2.5, r: k === 0 ? 5 : 6 }))
+    r.train((s, k) => ({ w: 2.5, r: k === 0 ? 4 : 6 }))
+    const atZero = r.open()
+    expect(atZero.plan).toMatchObject({ policy: 'rpt', kind: 'deload', weight: 0, reps: 6 })
+    expect(atZero.target.rpt).toEqual({ rirs: [2, 1, 0], repsMin: 6, reps: 10 })
+    expect(atZero.sets.filter(isWarmupRow).map(s => s.w)).toEqual([0, 0])
+    expect(work(atZero.sets).map(s => [s.w, s.r])).toEqual([[0, 6], [0, 6], [0, 6]])
+
+    // Switching policy from `rpt` to `double` or `linear` right after logging a 0 kg RPT session:
+    // `last.target.rpt` grades that historical session (`8 >= 6 -> ok: true`), while current policy
+    // exits `isZeroBeltLoad` and hands control to `climbsReps` (`10 -> 11` unweighted reps, not RPT `aim: 9`)!
+    r.train((s, k) => ({ w: 0, r: k === 0 ? 8 : 7, rpe: 8 }))
+    const doubleCfg = { ...slotCfg, prog: 'double' }
+    const linearCfg = { ...slotCfg, prog: 'linear' }
+    expect(isZeroBeltLoad(doubleCfg, sessionsFor(r.st, PULLUP, doubleCfg, r.routine.id), 'double', r.st)).toBe(false)
+    const afterSwitchDouble = nextPrescription(r.st, doubleCfg, { ...r.routine, prog: 'double', ex: [doubleCfg] })
+    const afterSwitchLinear = nextPrescription(r.st, linearCfg, { ...r.routine, prog: 'linear', ex: [linearCfg] })
+    expect(afterSwitchDouble).toMatchObject({ policy: 'double', kind: 'up', weight: 0, reps: 11 })
+    expect(afterSwitchDouble.why[0]).toMatch(/Bodyweight/)
+    expect(afterSwitchLinear).toMatchObject({ policy: 'linear', kind: 'up', weight: 0, reps: 11 })
+    expect(afterSwitchLinear.why[0]).toMatch(/Bodyweight/)
+    // And on '0841' (Weighted Pull-Up, eq: 'weighted'), switching to double/linear at 0 kg uses standard w <= 0 guard
+    const wpSlot = { id: WEIGHTED_PULLUP, sets: 3, reps: 10, repsMin: 6, weight: 10, inc: 2.5, prog: 'rpt' }
+    const rWp = rig(wpSlot, { bodyweight: [{ d: '2026-04-01', w: 80, t: 100 }] })
+    rWp.train(() => ({ w: 0, r: 8, rpe: 8 }))
+    expect(nextPrescription(rWp.st, { ...wpSlot, prog: 'double' }, rWp.routine).why[0]).toMatch(/No weight logged/)
+    expect(nextPrescription(rWp.st, { ...wpSlot, prog: 'linear' }, rWp.routine).why[0]).toMatch(/No weight logged/)
+
+    // Continuing under `rpt` at 0 kg: 8 reps -> aims for 9; 10 reps @ RPE 8 -> graduates back to +2.5 kg x 6!
+    expect(r.open().plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 0, reps: 9 })
+    r.train((s, k) => ({ w: 0, r: k === 0 ? 10 : 8, rpe: 8 }))
+    expect(r.open().plan).toMatchObject({ policy: 'rpt', kind: 'up', weight: 2.5, reps: 6 })
+
+    // Three misses in a row AT 0 kg: holds 0 kg at repsMin (6), kind: 'hold', explains why, never claims deload, never < repsMin!
+    const rFloor = rig({ id: WEIGHTED_PULLUP, sets: 3, reps: 10, repsMin: 6, weight: 5, inc: 2.5, prog: 'rpt' }, {
+      bodyweight: [{ d: '2026-04-01', w: 80, t: 100 }],
+    })
+    rFloor.train(() => ({ w: 0, r: 4, rpe: 10 }))
+    rFloor.train(() => ({ w: 0, r: 5, rpe: 10 }))
+    rFloor.train(() => ({ w: 0, r: 3, rpe: 10 }))
+    const floorPlan = rFloor.open().plan
+    expect(floorPlan).toEqual({
+      policy: 'rpt',
+      kind: 'hold',
+      weight: 0,
+      reps: 6,
+      why: ['Stuck for {0} sessions. Hold {1} {2} and use {3} reps.', 3, 0, 'kg', 6],
+    })
+    expect(floorPlan.kind).not.toBe('deload')
+    expect(floorPlan.why[0]).not.toMatch(/deload/i)
+    expect(floorPlan.reps).toBeGreaterThanOrEqual(6)
+  })
+
+  it('stays at 0 kg when 0 kg was prescribed and Set 1 tries +2.5 kg and misses repsMin', () => {
+    // 1. Deloaded/held at 0 kg on routine-inherited belted '0652' (cfg.weight = 0, prior belt history)
+    const pullSlot = { id: PULLUP, sets: 3, reps: 10, repsMin: 6, weight: 0, inc: 2.5 }
+    const rPull = rig(pullSlot, { routine: { prog: 'rpt' }, bodyweight: [{ d: '2026-04-01', w: 80, t: 100 }] })
+    rPull.train(() => ({ w: 2.5, r: 4, rpe: 10 }))
+    rPull.train(() => ({ w: 2.5, r: 5, rpe: 10 }))
+    rPull.train(() => ({ w: 2.5, r: 4, rpe: 10 }))
+    expect(rPull.open().plan).toMatchObject({ policy: 'rpt', kind: 'deload', weight: 0, reps: 6 })
+
+    // Session prescribes 0 kg; lifter tries +2.5 kg on Set 1 and misses repsMin (4 < 6) -> next prescription stays at 0 kg!
+    rPull.train((s, k) => ({ w: k === 0 ? 2.5 : 0, r: k === 0 ? 4 : 6, rpe: 10 }))
+    const afterFailedBump = rPull.open()
+    expect(afterFailedBump.plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 0, reps: 6 })
+    expect(afterFailedBump.target.weight).toBe(0)
+    expect(work(afterFailedBump.sets).map(s => s.w)).toEqual([0, 0, 0])
+
+    // If Set 1 DOES hit repsMin at +2.5 kg (7 >= 6), it adopts +2.5 kg and aims for 8
+    rPull.train((s, k) => ({ w: k === 0 ? 2.5 : 0, r: k === 0 ? 7 : 6, rpe: 8 }))
+    expect(rPull.open().plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 2.5, reps: 8 })
+
+    // 2. Also holds 0 kg on '0841' (cfg.weight = 10) when holding 0 kg and Set 1 tries +2.5 kg and misses repsMin
+    const rWp = rig({ id: WEIGHTED_PULLUP, sets: 3, reps: 10, repsMin: 6, weight: 10, inc: 2.5, prog: 'rpt' })
+    rWp.train(() => ({ w: 0, r: 8, rpe: 8 }))
+    expect(rWp.open().plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 0, reps: 9 })
+    rWp.train((s, k) => ({ w: k === 0 ? 2.5 : 0, r: k === 0 ? 5 : 7, rpe: 10 }))
+    expect(rWp.open().plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 0, reps: 6 })
+    expect(projectedRoutineSlot(rWp.st, { id: WEIGHTED_PULLUP, sets: 3, reps: 10, repsMin: 6, weight: 10, inc: 2.5, prog: 'rpt' }, rWp.routine).weight).toBe(0)
+  })
+
+  it('covers stale exWeights at 0 kg, Set 1 logged at 0 kg vs prescribed belt, planChanged, borrowed & deleted history, and history.js non-regression', () => {
+    // 1. First-session 0 kg unweighted Pull-Up ('0652') with stale nonzero exWeights stays unweighted at 0 kg
+    const unwtPull = { id: PULLUP, sets: 3, reps: 10, repsMin: 6, weight: 0, prog: 'rpt' }
+    const rUnwt = rig(unwtPull, { exWeights: { [PULLUP]: { w: 20, d: '2025-01-01' } } })
+    const openUnwt = rUnwt.open()
+    expect(openUnwt.target.rpt).toBeUndefined()
+    expect(work(openUnwt.sets).map(s => s.w)).toEqual([0, 0, 0])
+    rUnwt.train(() => ({ w: 0, r: 10 }))
+    expect(rUnwt.open().plan).toMatchObject({ kind: 'up', weight: 0, reps: 11 })
+
+    // Non-regression: barbells, dumbbells, cables, push-ups, and non-rpt policies keep existing exWeights behavior
+    for (const [id, prog, expectedW] of [
+      [BENCH, 'rpt', 80],
+      [DB_BENCH, 'rpt', 24],
+      [CABLE_ROW, 'rpt', 45],
+      [PULLUP, 'double', 20],
+      [PULLUP, 'linear', 20],
+      [PUSHUP, 'double', 15],
+    ]) {
+      const c = { id, sets: 2, reps: 10, repsMin: 6, weight: 0, prog }
+      const rc = rig(c, { exWeights: { [id]: { w: expectedW, d: '2026-01-01' } } })
+      expect(work(rc.open().sets)[0].w).toBe(expectedW)
+    }
+
+    // 2. Set 1 logged at 0 kg when +15 kg belt was prescribed (with exWeights: 20 kg still in state):
+    // must hold 0 kg (never snap back to 15 kg or 20 kg) and project 0 kg in projectedRoutineSlot!
+    const beltCfg = { id: CHEST_DIP, sets: 3, reps: 10, repsMin: 6, weight: 15, inc: 2.5, warmupSets: 2, prog: 'rpt' }
+    const rBelt = rig(beltCfg, { exWeights: { [CHEST_DIP]: { w: 20, d: '2026-01-01' } } })
+    rBelt.train((s, k) => ({ w: 0, r: k === 0 ? 8 : 7, rpe: 8 }))
+    const afterZeroTop = rBelt.open()
+    expect(afterZeroTop.plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 0, reps: 9 })
+    expect(afterZeroTop.target.weight).toBe(0)
+    expect(afterZeroTop.sets.filter(isWarmupRow).map(s => s.w)).toEqual([0, 0])
+    expect(work(afterZeroTop.sets).map(s => s.w)).toEqual([0, 0, 0])
+    expect(projectedRoutineSlot(rBelt.st, beltCfg, rBelt.routine).weight).toBe(0)
+
+    // 3. planChanged while at 0 kg (editing sets 3 -> 4) keeps weight: 0 instead of falling back to cfg.weight (15 kg)
+    const editedCfg = { ...beltCfg, sets: 4 }
+    const editedRoutine = { ...rBelt.routine, ex: [editedCfg] }
+    const afterEdit = buildPlannedEntry(rBelt.st, editedCfg, editedRoutine)
+    expect(afterEdit.plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 0, reps: 9 })
+    expect(work(afterEdit.sets).map(s => s.w)).toEqual([0, 0, 0, 0])
+
+    // 4. Borrowed history into a second routine at 0 kg keeps weight: 0
+    const routineB = { id: 'r-other', name: 'Push B', ex: [{ ...beltCfg, sets: 2 }] }
+    const borrowedEntry = buildPlannedEntry({ ...rBelt.st, routines: [rBelt.routine, routineB] }, routineB.ex[0], routineB)
+    expect(borrowedEntry.plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 0 })
+    expect(work(borrowedEntry.sets).map(s => s.w)).toEqual([0, 0])
+
+    // 5a. Deleting only the weighted workout while the surviving 0 kg workout still carries a positive target.weight
+    // preserves 0 kg continuity under isZeroBeltLoad
+    const dynCfg = { id: PULLUP, sets: 3, reps: 10, repsMin: 6, weight: 0, prog: 'rpt' }
+    const rDyn = rig(dynCfg)
+    rDyn.train(() => ({ w: 10, r: 8, rpe: 8 })) // workout w1 (weighted +10 kg)
+    rDyn.train(() => ({ w: 0, r: 8, rpe: 8 }))  // workout w2 (0 kg, target.weight = 10)
+    expect(rDyn.open().target.rpt).toBeDefined()
+    rDyn.st = { ...rDyn.st, workouts: [rDyn.st.workouts[1]] }
+    const afterDeletingWeighted = rDyn.open()
+    expect(afterDeletingWeighted.target.rpt).toBeDefined()
+    expect(afterDeletingWeighted.plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 0, reps: 9 })
+
+    // 5b. History with no belt evidence (no positive weight, target.weight, or planned.weight) and cfg.weight === 0
+    // reverts cleanly to unweighted bodyweight rep climbing
+    const rPureBw = rig(dynCfg)
+    rPureBw.train(() => ({ w: 0, r: 8, rpe: 8 }))
+    const pureBwOpen = rPureBw.open()
+    expect(pureBwOpen.target.rpt).toBeUndefined()
+    expect(pureBwOpen.plan.why[0]).toMatch(/Bodyweight/)
+    rDyn.st = { ...rDyn.st, workouts: rPureBw.st.workouts }
+    expect(rDyn.open().target.rpt).toBeUndefined()
+    expect(rDyn.open().plan.why[0]).toMatch(/Bodyweight/)
+  })
+
+  it('preserves pre-Phase-1 deload-week behavior for gym-split lifts on other progressions while holding 0 kg on eligible rpt calisthenics', () => {
+    // Non-calisthenics gym-split lift on `double` progression: Gym B logged 30 kg earlier, Gym A logged 50 kg most recently.
+    // While active at Gym B during a deload week, regular nextPrescription uses Gym B (30 kg),
+    // while deload-week `cycle` preserves the untouched pre-Phase-1 `sessionsFor(st, ...)` read (50 kg).
+    const rowCfg = { id: CABLE_ROW, sets: 4, reps: 12, repsMin: 8, weight: 40, inc: 2.5, prog: 'double' }
+    const rowRoutine = { id: 'r-split', name: 'Pull Split', ex: [rowCfg] }
+    const gymA = { id: 'gym-a', name: 'Gym A' }
+    const gymB = { id: 'gym-b', name: 'Gym B' }
+    const splitState = {
+      unit: 'kg',
+      routines: [rowRoutine],
+      exWeights: {},
+      exGym: { [CABLE_ROW]: { split: true, _ts: 1 } },
+      activeEquipId: 'gym-b',
+      deloadCycle: { extra: ['2026-04-13'] },
+      active: { d: '2026-04-15', gym: gymB },
+      workouts: [
+        {
+          id: 'w-gym-b', d: '2026-04-05', gym: gymB, routineIds: [rowRoutine.id],
+          entries: [{
+            id: CABLE_ROW, rid: rowRoutine.id,
+            target: { sets: 4, reps: 10, repsMin: 8, weight: 30, prog: 'double' },
+            planned: { sets: 4, reps: 12, repsMin: 8, weight: 40 },
+            sets: Array.from({ length: 4 }, () => ({ w: 30, r: 10, done: true })),
+          }],
+        },
+        {
+          id: 'w-gym-a', d: '2026-04-10', gym: gymA, routineIds: [rowRoutine.id],
+          entries: [{
+            id: CABLE_ROW, rid: rowRoutine.id,
+            target: { sets: 4, reps: 10, repsMin: 8, weight: 50, prog: 'double' },
+            planned: { sets: 4, reps: 12, repsMin: 8, weight: 40 },
+            sets: Array.from({ length: 4 }, () => ({ w: 50, r: 10, done: true })),
+          }],
+        },
+      ],
+    }
+    expect(nextPrescription(splitState, rowCfg, rowRoutine)).toMatchObject({ policy: 'double', weight: 30 })
+    const deloadEntry = buildPlannedEntry(splitState, rowCfg, rowRoutine)
+    expect(deloadEntry.plan).toMatchObject({ policy: 'double', kind: 'deloadweek', weight: 50, sets: 2 })
+    expect(work(deloadEntry.sets).map(s => s.w)).toEqual([50, 50])
+
+    // Eligible calisthenics `rpt` lift at 0 kg keeps 0 kg during a deload week
+    const pullCfg = { id: WEIGHTED_PULLUP, sets: 4, reps: 10, repsMin: 6, weight: 10, inc: 2.5, prog: 'rpt' }
+    const pullRoutine = { id: 'r-pull-deload', name: 'Pull', ex: [pullCfg] }
+    const pullDeloadState = {
+      unit: 'kg',
+      effort: 'rpe',
+      routines: [pullRoutine],
+      exWeights: {},
+      deloadCycle: { extra: ['2026-04-13'] },
+      active: { d: '2026-04-15' },
+      workouts: [{
+        id: 'w-zero', d: '2026-04-10', routineIds: [pullRoutine.id],
+        entries: [{
+          id: WEIGHTED_PULLUP, rid: pullRoutine.id,
+          target: { sets: 4, reps: 8, repsMin: 6, weight: 0, prog: 'rpt', rpt: { rirs: [2, 1, 1, 0], repsMin: 6, reps: 10 } },
+          planned: { sets: 4, reps: 10, repsMin: 6, weight: 10 },
+          sets: Array.from({ length: 4 }, () => ({ w: 0, r: 8, rpe: 8, done: true })),
+        }],
+      }],
+    }
+    const pullDeload = buildPlannedEntry(pullDeloadState, pullCfg, pullRoutine)
+    expect(pullDeload.plan).toMatchObject({ policy: 'rpt', kind: 'deloadweek', weight: 0, sets: 2 })
+    expect(work(pullDeload.sets).map(s => s.w)).toEqual([0, 0])
+  })
+
+  it('handles automatic, saved, and carried-over warm-ups with a 0 kg work set on rpt calisthenics', () => {
+    const baseCfg = { id: WEIGHTED_PULLUP, sets: 3, reps: 10, repsMin: 6, weight: 10, inc: 2.5, prog: 'rpt' }
+
+    // 1. Automatic warm-ups (`warmup: 'auto'` and `S.warmupAuto: 'compounds'`):
+    // Opening at 0 kg produces no warm-up rows; opening at 10 kg produces [0, 5] and liveReramp 10 -> 0 -> 10 recovers cleanly
+    const autoCfg = { ...baseCfg, warmup: 'auto' }
+    const rAuto = rig(autoCfg, { warmupAuto: 'compounds' })
+    const autoAt10 = rAuto.open()
+    expect(autoAt10.sets.filter(isWarmupRow).map(s => [s.w, s.r, s.wp])).toEqual([[0, 5, 0], [5, 3, 60]])
+    const autoStepToZero = liveReramp(
+      autoAt10.sets.map((s, idx) => (idx === 2 ? { ...s, w: 0 } : s)),
+      2.5, 0, false, { allowZeroTarget: true }
+    )
+    expect(autoStepToZero.filter(isWarmupRow).map(s => [s.w, s.wp])).toEqual([[0, 0], [0, 60]])
+    const autoBackTo10 = liveReramp(
+      autoStepToZero.map((s, idx) => (idx === 2 ? { ...s, w: 10 } : s)),
+      2.5, 0, false, { allowZeroTarget: true }
+    )
+    expect(autoBackTo10.filter(isWarmupRow).map(s => [s.w, s.wp])).toEqual([[0, 0], [5, 60]])
+
+    rAuto.train(() => ({ w: 0, r: 8, rpe: 8 }))
+    const autoAtZero = rAuto.open()
+    expect(autoAtZero.plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 0, reps: 9 })
+    expect(autoAtZero.sets.filter(isWarmupRow)).toEqual([])
+    expect(work(autoAtZero.sets).map(s => s.w)).toEqual([0, 0, 0])
+
+    // 2. Saved warm-ups (`warmup: 'own'`, `warmupRows: [{ wp: 0, r: 5 }, { wp: 50, r: 3 }]`):
+    // Opening at 0 kg yields an empty warm-up block; opening at 10 kg yields [0, 5] and liveReramp 10 -> 0 -> 10 recovers cleanly
+    const ownCfg = { ...baseCfg, warmup: 'own', warmupRows: [{ wp: 0, r: 5 }, { wp: 50, r: 3 }] }
+    const rOwn = rig(ownCfg)
+    const ownAt10 = rOwn.open()
+    expect(ownAt10.sets.filter(isWarmupRow).map(s => [s.w, s.r, s.wp])).toEqual([[0, 5, 0], [5, 3, 50]])
+    const ownToZero = liveReramp(
+      ownAt10.sets.map((s, idx) => (idx === 2 ? { ...s, w: 0 } : s)),
+      2.5, 0, false, { allowZeroTarget: true }
+    )
+    expect(ownToZero.filter(isWarmupRow).map(s => s.w)).toEqual([0, 0])
+    const ownBackTo10 = liveReramp(
+      ownToZero.map((s, idx) => (idx === 2 ? { ...s, w: 10 } : s)),
+      2.5, 0, false, { allowZeroTarget: true }
+    )
+    expect(ownBackTo10.filter(isWarmupRow).map(s => s.w)).toEqual([0, 5])
+
+    rOwn.train(() => ({ w: 0, r: 8, rpe: 8 }))
+    const ownAtZero = rOwn.open()
+    expect(ownAtZero.plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 0, reps: 9 })
+    expect(ownAtZero.sets.filter(isWarmupRow)).toEqual([])
+    expect(work(ownAtZero.sets).map(s => s.w)).toEqual([0, 0, 0])
+
+    // 3. Carried-over warm-ups (`startFrom: 'last'`, no explicit `cfg.warmup`):
+    // Edited warm-ups carry over with their hand-set load, while automatic neighbors rebuild at 0 kg;
+    // an all-automatic prior warm-up block does not carry stale weights and zeroes to [0, 0].
+    const carryCfg = { ...baseCfg, warmupSets: 2 }
+    const carryRoutine = { id: 'r-carry-0', name: 'Pull Carry', ex: [carryCfg] }
+    const carryStateEdited = {
+      unit: 'kg', effort: 'rpe', startFrom: 'last', routines: [carryRoutine], exWeights: {},
+      workouts: [{
+        id: 'w-carry-1', d: '2026-04-10', routineIds: [carryRoutine.id],
+        entries: [{
+          id: WEIGHTED_PULLUP, rid: carryRoutine.id,
+          target: { sets: 3, reps: 8, repsMin: 6, weight: 10, prog: 'rpt', rpt: { rirs: [2, 1, 0], repsMin: 6, reps: 10 } },
+          planned: { sets: 3, reps: 10, repsMin: 6, weight: 10 },
+          sets: [
+            { w: 5, r: 6, done: true, phase: 'warmup', warmup: true, edited: true },
+            { w: 7.5, r: 6, done: true, phase: 'warmup', warmup: true },
+            { w: 0, r: 8, rpe: 8, done: true },
+            { w: 0, r: 7, rpe: 9, done: true },
+            { w: 0, r: 6, rpe: 10, done: true },
+          ],
+        }],
+      }],
+    }
+    const carriedMixed = buildPlannedEntry(carryStateEdited, carryCfg, carryRoutine)
+    expect(carriedMixed.plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 0, reps: 9 })
+    expect(carriedMixed.sets.filter(isWarmupRow).map(s => [s.w, s.r, s.edited])).toEqual([
+      [5, 6, true],
+      [0, 9, undefined],
+    ])
+    expect(work(carriedMixed.sets).map(s => s.w)).toEqual([0, 0, 0])
+
+    const carryStateAutoOnly = {
+      ...carryStateEdited,
+      workouts: [{
+        ...carryStateEdited.workouts[0],
+        entries: [{
+          ...carryStateEdited.workouts[0].entries[0],
+          sets: carryStateEdited.workouts[0].entries[0].sets.map((s, idx) => (idx === 0 ? { w: 5, r: 6, done: true, phase: 'warmup', warmup: true } : s)),
+        }],
+      }],
+    }
+    const carriedAutoOnly = buildPlannedEntry(carryStateAutoOnly, carryCfg, carryRoutine)
+    expect(carriedAutoOnly.sets.filter(isWarmupRow).map(s => [s.w, s.edited])).toEqual([
+      [0, undefined],
+      [0, undefined],
+    ])
+    expect(work(carriedAutoOnly.sets).map(s => s.w)).toEqual([0, 0, 0])
+  })
+
+  it('ramps warm-ups 10 -> 0 -> 10 kg on rpt calisthenics while preserving edited and completed warm-ups and leaving other lifts untouched', () => {
+    const initial = [
+      { w: 5, r: 6, done: true, phase: 'warmup', warmup: true },              // completed warm-up -> stays 5
+      { w: 6, r: 6, done: false, phase: 'warmup', warmup: true, edited: true }, // manual warm-up -> stays 6
+      { w: 8, r: 6, done: false, phase: 'warmup', warmup: true },             // open unedited warm-up -> 8 -> 0 -> 7.5
+      { w: 10, r: 6, done: false },                                           // Set 1
+    ]
+    const atTen = liveReramp(initial, 2.5, 0, false, { allowZeroTarget: true })
+    expect(atTen.map(s => s.w)).toEqual([5, 6, 7.5, 10])
+
+    // 10 -> 0 kg: open unedited warm-up drops to 0; completed (5) and edited (6) stay unchanged!
+    const toZero = liveReramp([atTen[0], atTen[1], atTen[2], { ...atTen[3], w: 0 }], 2.5, 0, false, { allowZeroTarget: true })
+    expect(toZero.map(s => s.w)).toEqual([5, 6, 0, 0])
+    expect(toZero[2].edited).toBeUndefined()
+
+    // 0 -> 10 kg: open unedited warm-up recovers cleanly back to 7.5 kg; completed (5) and edited (6) stay unchanged!
+    const backToTen = liveReramp([toZero[0], toZero[1], toZero[2], { ...toZero[3], w: 10 }], 2.5, 0, false, { allowZeroTarget: true })
+    expect(backToTen.map(s => s.w)).toEqual([5, 6, 7.5, 10])
+
+    // Default rerampWarmups / liveReramp (barbells, dumbbells, cables, push-ups, non-rpt) stays untouched when target === 0
+    const nonRptZero = liveReramp([
+      { w: 5, r: 6, done: false, phase: 'warmup', warmup: true },
+      { w: 0, r: 6, done: false },
+    ], 2.5, 0, false)
+    expect(nonRptZero.map(s => s.w)).toEqual([5, 0])
+    expect(rerampWarmups([
+      { w: 30, r: 6, done: false, phase: 'warmup', warmup: true },
+      { w: 0, r: 6, done: false },
+    ], 2.5, 20, false)).toEqual([
+      { w: 30, r: 6, done: false, phase: 'warmup', warmup: true },
+      { w: 0, r: 6, done: false },
+    ])
+  })
+
+  it('converts weigh-ins accurately across kg/lb profiles and per-exercise exUnit pins', () => {
+    // kg profile (80 kg weigh-in = 176.37 lb) with Weighted Dip ('3313') pinned to lb (45 lb belt, 5 lb step)
+    const dipLbInKg = {
+      id: WEIGHTED_DIP, sets: 3, reps: 10, repsMin: 6,
+      weight: Math.round(45 * 0.45359237 * 1e4) / 1e4,
+      inc: Math.round(5 * 0.45359237 * 1e4) / 1e4,
+      prog: 'rpt',
+    }
+    const rPinLb = rig(dipLbInKg, {
+      unit: 'kg',
+      exUnit: withExUnit({}, WEIGHTED_DIP, 'lb', 1),
+      bodyweight: [{ d: '2026-04-01', w: 80, t: 100 }],
+    })
+    for (let i = 0; i < 3; i++) rPinLb.train((s, k) => ({ r: k === 0 ? 4 : 8 }))
+    // 176.37 + 45 = 221.37 lb x 6 -> e1RM = 265.6 lb -> target1RM = 239.0 lb -> idealTotal = 199.17 -> idealBelt = 22.8 lb -> snaps to 25 lb!
+    const projLb = viewTarget(rPinLb.st, WEIGHTED_DIP, projectedRoutineSlot(rPinLb.st, dipLbInKg, rPinLb.routine))
+    expect(projLb.weight).toBe(25)
+
+    // lb profile (176.4 lb weigh-in = 80.014 kg) with Weighted Pull-Up ('0841') pinned to kg (30 kg belt, 2.5 kg step)
+    const pullKgInLb = {
+      id: WEIGHTED_PULLUP, sets: 3, reps: 10, repsMin: 6,
+      weight: Math.round((30 / 0.45359237) * 1e4) / 1e4,
+      inc: Math.round((2.5 / 0.45359237) * 1e4) / 1e4,
+      prog: 'rpt',
+    }
+    const rPinKg = rig(pullKgInLb, {
+      unit: 'lb',
+      exUnit: withExUnit({}, WEIGHTED_PULLUP, 'kg', 1),
+      bodyweight: [{ d: '2026-04-01', w: 176.4, t: 100 }],
+    })
+    for (let i = 0; i < 3; i++) rPinKg.train((s, k) => ({ r: k === 0 ? 4 : 8 }))
+    const projKg = viewTarget(rPinKg.st, WEIGHTED_PULLUP, projectedRoutineSlot(rPinKg.st, pullKgInLb, rPinKg.routine))
+    expect(projKg.weight).toBe(20)
+  })
+
+  it('holds boundedness, 0-floor grid membership, and RIR/rep monotonicity across bodyweight system-mass combinations', () => {
+    const bws = [0, 50, 80, 110]
+    const ranges = [[6, 8], [6, 10], [8, 12]]
+    const grids = [
+      { grid: 2.5, floor: 0 },
+      { grid: [8, 12, 16, 20, 24], floor: 0 },
+    ]
+    const weights = [2.5, 5, 12, 20, 40]
+    const loggedRirs = [0, 0.5, 1, 2, 3]
+
+    for (const bw of bws) {
+      for (const [repsMin, repsMax] of ranges) {
+        for (const { grid, floor } of grids) {
+          for (const w of weights) {
+            for (const nextRir of [0, 1]) {
+              let prevByReps = -1
+              for (let r = 1; r <= repsMax + 2; r++) {
+                let prevByRir = -1
+                for (const rir of loggedRirs) {
+                  const out = reactiveNextWeight(
+                    { w, r, rir },
+                    { currentRir: 2, nextRir, repsMin, repsMax, grid, floor, bw }
+                  )
+                  expect(Number.isFinite(out)).toBe(true)
+                  expect(out).toBeGreaterThanOrEqual(bw > 0 ? 0 : 1e-9)
+                  expect(out).toBeLessThanOrEqual(w + 1e-9)
+                  if (Array.isArray(grid) && w >= grid[0]) {
+                    const onPin = out === w || (bw > 0 && out === 0) || grid.some(pin => Math.abs(pin - out) < 1e-6)
+                    expect(onPin).toBe(true)
+                  }
+                  expect(out).toBeGreaterThanOrEqual(prevByRir - 1e-9)
+                  prevByRir = out
+                }
+                const atRir1 = reactiveNextWeight(
+                  { w, r, rir: 1 },
+                  { currentRir: 2, nextRir, repsMin, repsMax, grid, floor, bw }
+                )
+                expect(atRir1).toBeGreaterThanOrEqual(prevByReps - 1e-9)
+                prevByReps = atRir1
+              }
+            }
+          }
+        }
+      }
+    }
   })
 })

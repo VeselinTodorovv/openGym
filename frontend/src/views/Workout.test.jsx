@@ -7,7 +7,8 @@ import { api, beacon } from '../lib/api.js'
 import { nextPrescription } from '../lib/progression.js'
 import { buildCombinedEntries } from '../lib/session-merge.js'
 import { buildCompletedWorkout } from '../lib/finish-workout.js'
-import { isWarmupRow } from '../lib/workout-model.js'
+import { isWarmupRow, WEIGHT_ORIGIN_MANUAL } from '../lib/workout-model.js'
+import { withExUnit, shownWeight, storedRow, storedTarget } from '../lib/ex-unit.js'
 import { discardedFor } from '../lib/watch-sync.js'
 import { finishWorkout, finishWorkoutSheet } from '../sheets.jsx'
 import { menuItemsOf } from '../lib/menu-items.js'
@@ -4003,6 +4004,181 @@ describe('a set\'s own form video (v1.4.4)', () => {
     expect(watch.sub).toBe('0:07')
     await act(async () => { watch.onClick() })
     expect(container.querySelector('.fv-inline').getAttribute('data-hash')).toBe(HASH)
+  })
+})
+
+describe('Phase 1: live Workout weighted calisthenics RPT, active.bw + exUnit, warm-up 10->0->10, and 1-for-10 typo fix', () => {
+  const WEIGHTED_PULLUP = '0841'
+  const WEIGHTED_DIP = '3313'
+
+  afterEach(async () => { await unmount() })
+
+  it('uses active.bw session check-in converted into pinned lb unit even when S.bodyweight is empty, and stays silent without weigh-ins', async () => {
+    const rawTarget = {
+      mode: 'reps', sets: 3, reps: 6, repsMin: 6, weight: 45, inc: 5,
+      prog: 'rpt', rpt: { rirs: [2, 1, 0], repsMin: 6, reps: 10 },
+    }
+    const pin = withExUnit({}, WEIGHTED_DIP, 'lb', 1)
+    const stStub = { unit: 'kg', exUnit: pin }
+    const dipEntry = {
+      id: WEIGHTED_DIP,
+      target: storedTarget(stStub, WEIGHTED_DIP, rawTarget),
+      planned: storedTarget(stStub, WEIGHTED_DIP, { sets: 3, reps: 10, repsMin: 6, weight: 45 }),
+      plan: { policy: 'rpt', kind: 'hold', weight: storedTarget(stStub, WEIGHTED_DIP, rawTarget).weight, reps: 6, why: ['Top set hit {0} reps. Same weight, aim for {1} reps next.', 6, 7] },
+      sets: [
+        storedRow(stStub, WEIGHTED_DIP, { w: 45, r: 6, rpe: 9, done: false }),
+        storedRow(stStub, WEIGHTED_DIP, { w: 45, r: 6, done: false }),
+        storedRow(stStub, WEIGHTED_DIP, { w: 45, r: 6, done: false }),
+      ],
+    }
+
+    // 180 lb check-in stored in kg (~81.647 kg) on a profile with empty S.bodyweight: []
+    await mount([dipEntry], 0, {
+      unit: 'kg',
+      effort: 'rpe',
+      exUnit: pin,
+      bodyweight: [],
+      active: { d: '2026-10-15', start: Date.parse('2026-10-15T10:00:00'), bw: 180 * 0.45359237 },
+    })
+
+    await toggleSet(0)
+    await rerender()
+    const shownSets = mocks.S.active.entries[0].sets.map(s => shownWeight(mocks.S, WEIGHTED_DIP, s.w))
+    expect(shownSets).toEqual([45, 25, 25]) // 25 lb via 180 lb check-in (would be 40 lb if active.bw were lost)
+
+    // Option A (Silent): without any weigh-ins or active.bw, no weigh-in banner is rendered and belt-only 40 lb applies
+    await unmount()
+    await mount([structuredClone(dipEntry)], 0, {
+      unit: 'kg',
+      effort: 'rpe',
+      exUnit: pin,
+      bodyweight: [],
+      active: { d: '2026-10-15', start: Date.parse('2026-10-15T10:00:00') },
+    })
+    expect(container.textContent).not.toMatch(/weigh-in/i)
+    await toggleSet(0)
+    await rerender()
+    expect(mocks.S.active.entries[0].sets.map(s => shownWeight(mocks.S, WEIGHTED_DIP, s.w))).toEqual([45, 40, 40])
+  })
+
+  it('drops live sets to 0 kg, restores on untick, and propagates a manually zeroed Set 2 to open Set 3', async () => {
+    const pullEntry = {
+      id: WEIGHTED_PULLUP,
+      target: { mode: 'reps', sets: 3, reps: 6, repsMin: 6, weight: 5, inc: 2.5, prog: 'rpt', rpt: { rirs: [2, 1, 0], repsMin: 6, reps: 10 } },
+      sets: [
+        { w: 5, r: 6, rpe: 9.5, done: false },
+        { w: 5, r: 6, done: false },
+        { w: 5, r: 6, done: false },
+      ],
+    }
+    await mount([pullEntry], 0, {
+      effort: 'rpe',
+      bodyweight: [{ d: '2026-10-01', w: 80, t: 100 }],
+      active: { d: '2026-10-15', start: Date.parse('2026-10-15T10:00:00') },
+    })
+
+    // Tick Set 1 (5 kg x 6 @ RPE 9.5 on 80 kg BW) -> Sets 2 & 3 drop live to 0 kg
+    await toggleSet(0)
+    await rerender()
+    expect(mocks.S.active.entries[0].sets.map(s => s.w)).toEqual([5, 0, 0])
+
+    // Untick Set 1 -> Sets 2 & 3 restore cleanly to 5 kg
+    await toggleSet(0)
+    await rerender()
+    expect(mocks.S.active.entries[0].sets.map(s => s.w)).toEqual([5, 5, 5])
+
+    // Make Set 1 clean (5 x 9 @ RPE 8) -> Sets 2 & 3 stay 5 kg; then manually step Set 2 to 0 kg and tick Set 2 -> Set 3 drops to 0 kg
+    mocks.S.active.entries[0].sets[0] = { w: 5, r: 9, rpe: 8, done: false }
+    await rerender()
+    await toggleSet(0)
+    await rerender()
+    expect(mocks.S.active.entries[0].sets.map(s => s.w)).toEqual([5, 5, 5])
+
+    await click(buttonNamed('Set 2: Weight (kg): Decrease'))
+    await rerender()
+    await click(buttonNamed('Set 2: Weight (kg): Decrease'))
+    await rerender()
+    expect(mocks.S.active.entries[0].sets[1]).toMatchObject({ w: 0, weightOrigin: WEIGHT_ORIGIN_MANUAL })
+    await toggleSet(1)
+    await rerender()
+    expect(mocks.S.active.entries[0].sets.map(s => s.w)).toEqual([5, 0, 0])
+  })
+
+  it('reramps open unedited warm-ups across Set 1 going 10 -> 0 -> 10 kg while keeping edited and completed warm-ups unchanged', async () => {
+    const pullWithWarmups = {
+      id: WEIGHTED_PULLUP,
+      target: { mode: 'reps', sets: 2, reps: 6, repsMin: 6, weight: 10, inc: 2.5, prog: 'rpt', rpt: { rirs: [1, 0], repsMin: 6, reps: 10 } },
+      sets: [
+        { w: 4, r: 6, done: true, phase: 'warmup', warmup: true },              // completed -> stays 4
+        { w: 5, r: 6, done: false, phase: 'warmup', warmup: true, edited: true }, // manual -> stays 5
+        { w: 7.5, r: 6, done: false, phase: 'warmup', warmup: true },           // open unedited -> 7.5 -> 0 -> 7.5
+        { w: 10, r: 6, done: false },
+        { w: 10, r: 6, done: false },
+      ],
+    }
+    await mount([pullWithWarmups], 0, {
+      effort: 'rpe',
+      bodyweight: [{ d: '2026-10-01', w: 80, t: 100 }],
+      active: { d: '2026-10-15', start: Date.parse('2026-10-15T10:00:00') },
+    })
+
+    // Step Set 1 weight down 10 -> 0 kg (4 clicks of 2.5 kg)
+    for (let k = 0; k < 4; k++) {
+      await click(buttonNamed('Set 1: Weight (kg): Decrease'))
+      await rerender()
+    }
+    expect(mocks.S.active.entries[0].sets.map(s => s.w)).toEqual([4, 5, 0, 0, 0])
+    expect(mocks.S.active.entries[0].sets[0].done).toBe(true)
+    expect(mocks.S.active.entries[0].sets[1].edited).toBe(true)
+    expect(mocks.S.active.entries[0].sets[2].edited).toBeUndefined()
+
+    // Step Set 1 weight back up 0 -> 10 kg (4 clicks of 2.5 kg): open unedited warm-up recovers to 7.5 kg!
+    for (let k = 0; k < 4; k++) {
+      await click(buttonNamed('Set 1: Weight (kg): Increase'))
+      await rerender()
+    }
+    expect(mocks.S.active.entries[0].sets.map(s => s.w)).toEqual([4, 5, 7.5, 10, 10])
+  })
+
+  it('recovers open sets live when a 1-for-10 failure typo is fixed, without touching manual or completed sets', async () => {
+    const typoEntry = {
+      id: WEIGHTED_PULLUP,
+      target: { mode: 'reps', sets: 4, reps: 10, repsMin: 6, weight: 20, inc: 2.5, prog: 'rpt', rpt: { rirs: [2, 1, 1, 0], repsMin: 6, reps: 10 } },
+      sets: [
+        { w: 20, r: 1, rpe: 10, done: false },
+        { w: 20, r: 6, done: false },
+        { w: 17.5, r: 6, done: false, weightOrigin: WEIGHT_ORIGIN_MANUAL },
+        { w: 20, r: 6, done: false },
+      ],
+    }
+    await mount([typoEntry], 0, {
+      effort: 'rpe',
+      bodyweight: [{ d: '2026-10-01', w: 80, t: 100 }],
+      active: { d: '2026-10-15', start: Date.parse('2026-10-15T10:00:00') },
+    })
+
+    // Tick Set 1 with the 1-rep typo -> open Sets 2 & 4 drop to 0 kg; manual Set 3 stays 17.5 kg
+    await toggleSet(0)
+    await rerender()
+    expect(mocks.S.active.entries[0].sets.map(s => s.w)).toEqual([20, 0, 17.5, 0])
+
+    // Fix Set 1 reps 1 -> 10 while ticked -> open Sets 2 & 4 restore to 20 kg; manual Set 3 stays 17.5 kg
+    for (let k = 0; k < 9; k++) {
+      await click(buttonNamed('Set 1: Reps: Increase'))
+      await rerender()
+    }
+    expect(mocks.S.active.entries[0].sets[0].r).toBe(10)
+    expect(mocks.S.active.entries[0].sets.map(s => s.w)).toEqual([20, 20, 17.5, 20])
+
+    // Complete Set 2 at 12.5 kg, then edit Set 1 reps -> completed Set 2 (done: true) and its trailing Set 4 are never rewritten
+    mocks.S.active.entries[0].sets[1] = { w: 12.5, r: 8, rpe: 9, done: true }
+    mocks.S.active.entries[0].sets[3] = { w: 12.5, r: 6, done: false }
+    await rerender()
+    await click(buttonNamed('Set 1: Reps: Decrease'))
+    await rerender()
+    expect(mocks.S.active.entries[0].sets[1]).toMatchObject({ w: 12.5, done: true })
+    expect(mocks.S.active.entries[0].sets[2]).toMatchObject({ w: 17.5, weightOrigin: WEIGHT_ORIGIN_MANUAL })
+    expect(mocks.S.active.entries[0].sets[3].w).toBe(12.5)
   })
 })
 

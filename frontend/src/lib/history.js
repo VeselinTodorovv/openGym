@@ -788,9 +788,10 @@ function buildWorkSets(S, cfg, options = {}) {
     // A deload uses the routine's target weight; a routine that never set one (weight 0) falls
     // back to the last regular load rather than prescribing an empty bar.
     const lastRegular = last ? (last.sets[i] || last.sets[last.sets.length - 1]) : null
+    const useConf = !options.ignoreExWeight && conf && conf.w > 0
     const w = useTarget
       ? (cfg.weight > 0 ? cfg.weight : (lastRegular && lastRegular.r > 0 ? lastRegular.w : cfg.weight))
-      : usable ? usable.w : (conf && conf.w > 0 ? conf.w : cfg.weight)
+      : usable ? usable.w : (useConf ? conf.w : cfg.weight)
     const row = { w, r: planReps || !usable ? cfg.reps : usable.r, done: false }
     // Pyramid sets: the plan owns each set's own target; a max set opens at what you managed
     // in that same set last time, so the number to beat is already there.
@@ -1226,11 +1227,27 @@ function assistedRung(from, to, step) {
 
 // `keep` says which rows stay as they are: a logged one always (rewriting performed work is data
 // loss), and during a workout a rung you typed yourself too (liveReramp below).
-export function rerampWarmups(rows, step = 2.5, floor = 0, assisted = false, keep = row => row.done) {
+export function rerampWarmups(rows, step = 2.5, floor = 0, assisted = false, keep = row => row.done, { allowZeroTarget = false } = {}) {
   const firstWork = rows.findIndex(x => !isWarmupRow(x))
   if (firstWork <= 0) return rows
   const target = rows[firstWork].w || 0
-  if (!(target > 0)) return rows
+  if (!(target > 0)) {
+    if (!allowZeroTarget || assisted || floor > 0 || target < 0) return rows
+    let changed = false
+    const out = rows.slice()
+    for (let i = 0; i < firstWork; i++) {
+      if (keep(out[i])) continue
+      if (isSideSet(out[i])) {
+        if ((out[i].sides.L.w || 0) === 0 && (out[i].sides.R.w || 0) === 0) continue
+        changed = true
+        out[i] = syncSideAggregate({ ...out[i], sides: { L: { ...out[i].sides.L, w: 0 }, R: { ...out[i].sides.R, w: 0 } } })
+      } else if ((out[i].w || 0) !== 0) {
+        changed = true
+        out[i] = { ...out[i], w: 0 }
+      }
+    }
+    return changed ? out : rows
+  }
   const out = rows.slice()
   let from = 0
   for (let i = 0; i < firstWork; i++) {
@@ -1259,8 +1276,8 @@ export function rerampWarmups(rows, step = 2.5, floor = 0, assisted = false, kee
  * work set from 100 to 110 and the rungs you have not done yet follow it. A warm-up already
  * logged, or one you set yourself, stays exactly as it is.
  */
-export const liveReramp = (rows, step, floor = 0, assisted = false) =>
-  rerampWarmups(rows, step, floor, assisted, row => row.done || hasCompletedWork(row) || row.edited === true)
+export const liveReramp = (rows, step, floor = 0, assisted = false, opts) =>
+  rerampWarmups(rows, step, floor, assisted, row => row.done || hasCompletedWork(row) || row.edited === true, opts)
 
 export function insertWarmupRow(rows, mode, target, step = 2.5, floor = 0) {
   const firstWork = rows.findIndex(x => !isWarmupRow(x))

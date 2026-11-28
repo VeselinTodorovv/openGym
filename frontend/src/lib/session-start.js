@@ -5,7 +5,9 @@
 // either imports this file, so there is no cycle.
 import { buildSets, applyIntensifierPlan, modeOf, barFloor, isBw, isPerSide, repStep, lastEntryFor, insertWarmupRow, bandClimbReps } from './history.js'
 import { isWarmupRow, isSideSet, syncSideAggregate } from './workout-model.js'
-import { nextPrescription, applyPrescription, defaultIncrement, weightIncrement, plannedOf, deloadTo, DELOAD_FACTOR, sessionsFor, rptTargetRirs } from './progression.js'
+import { nextPrescription, applyPrescription, defaultIncrement, weightIncrement, plannedOf, deloadTo, DELOAD_FACTOR, sessionsFor, rptTargetRirs, policyFor, profileRule, isZeroBeltLoad } from './progression.js'
+import { isRptCalisthenics } from './bw-load.js'
+import { gymSplitView } from './gym-split.js'
 import { normalizeRepRange } from './rep-range.js'
 import { isPyramid } from './pyramid.js'
 import { dropGrid } from './plates.js'
@@ -123,10 +125,19 @@ function planEntry(stored, cfg, routine, { noProg = false } = {}) {
   const iso = stored?.active?.d || todayISO()
   const cycle = !noProg && !slot && !!routine && modeOf(cfg) === 'reps' && !(Array.isArray(cfg.pyramid) && cfg.pyramid.length)
     && isDeloadDay(stored, iso, !!programmeStatus(stored, iso)?.current)
+  const currentPolicy = policyFor(cfg, routine, modeOf(cfg), profileRule(st))
+  const rptCalisthenics = modeOf(cfg) === 'reps' && currentPolicy === 'rpt' && isRptCalisthenics(cfg, st) && !isAssisted(cfg)
+  const splitSt = rptCalisthenics ? gymSplitView(st, cfg.id) : st
+  const priorRptSessions = rptCalisthenics
+    ? sessionsFor(splitSt, cfg.id, !cfg.prog ? { ...cfg, prog: 'rpt' } : cfg, routine?.id).filter(x => x.mode === 'reps')
+    : []
+  const zeroBelt = rptCalisthenics ? isZeroBeltLoad(cfg, priorRptSessions, currentPolicy, splitSt) : false
   if (cycle) {
-    const lastW = sessionsFor(st, cfg.id, cfg, routine?.id).filter(x => x.mode === 'reps').at(-1)?.weight
+    const lastW = rptCalisthenics
+      ? priorRptSessions.at(-1)?.weight
+      : sessionsFor(st, cfg.id, cfg, routine?.id).filter(x => x.mode === 'reps').at(-1)?.weight
     const n = deloadSets(cfg.sets)
-    const deloadW = lastW > 0 ? lastW : plan.weight != null && plan.kind !== 'up' ? plan.weight : cfg.weight > 0 ? cfg.weight : undefined
+    const deloadW = (lastW > 0 || (zeroBelt && lastW === 0)) ? lastW : plan.weight != null && plan.kind !== 'up' ? plan.weight : cfg.weight > 0 ? cfg.weight : undefined
     plan = {
       policy: plan.policy, kind: 'deloadweek', sets: n,
       ...(deloadW != null ? { weight: deloadW } : {}),
@@ -154,12 +165,14 @@ function planEntry(stored, cfg, routine, { noProg = false } = {}) {
   // A generated or saved warm-up block (lib/warmup-ramp.js) is built last too, from the weight the
   // first work set really opens at, on the active gym's plates and dumbbells.
   const block = !warmCarry && ['auto', 'own'].includes(warmupSource(st, cfg).kind)
-  const buildOpts = { step: ramp, rid: routine?.id, useTarget: policyKind === 'off' && !fromLast, planReps }
+  const ignoreExWeight = rptCalisthenics && isBw(cfg) && !(Number(cfg.weight) > 0) && !zeroBelt
+  const allowZeroTarget = rptCalisthenics && !(barFloor(st, cfg.id) > 0)
+  const buildOpts = { step: ramp, rid: routine?.id, useTarget: policyKind === 'off' && !fromLast, planReps, ...(ignoreExWeight ? { ignoreExWeight: true } : {}) }
   // Bands that go up start the reps again from the bottom (history.js seedBands): the heavier band
   // is this session's progress, not one rep more on top of it.
   const climbReps = plan.reps != null ? bandClimbReps(st, rowCfg, buildOpts) : 0
   if (climbReps) plan = { ...plan, reps: climbReps, rowReps: undefined, rowWeights: undefined, why: undefined }
-  const built = applyPrescription(buildSets(st, warmCarry || block ? { ...rowCfg, warmupSets: 0 } : rowCfg, buildOpts), plan, ramp, barFloor(st, cfg.id), isAssisted(cfg))
+  const built = applyPrescription(buildSets(st, warmCarry || block ? { ...rowCfg, warmupSets: 0 } : rowCfg, buildOpts), plan, ramp, barFloor(st, cfg.id), isAssisted(cfg), allowZeroTarget ? { allowZeroTarget: true } : undefined)
   const rows = backoffStep ? applyBackoff(built, backoffStep) : built
   const shaped = applyIntensifierPlan(rows, cfg, dropGrid(st, cfg))
   const sets = warmCarry ? withCarriedWarmups(shaped, warmCarry, modeOf(cfg), cfg, ramp, barFloor(st, cfg.id))
@@ -182,7 +195,7 @@ function planEntry(stored, cfg, routine, { noProg = false } = {}) {
   // `target.rpt` carries the effort ramp and rep-range bounds so later sets adjust live on check-off.
   if (Array.isArray(plan.rowWeights)) target.rowWeights = plan.rowWeights
   else delete target.rowWeights
-  if (plan.policy === 'rpt' && !(isBw(cfg) && !(cfg.weight > 0) && !(plan.weight > 0))) {
+  if (plan.policy === 'rpt' && (!isBw(cfg) || cfg.weight > 0 || plan.weight > 0 || zeroBelt)) {
     const range = normalizeRepRange(cfg.reps || 10, cfg.repsMin, repStep(cfg))
     target.rpt = {
       rirs: rptTargetRirs(Math.max(1, Math.round(rowCfg.sets) || 1), cfg),
@@ -338,10 +351,22 @@ export function buildSessionEntries(st, r) {
  */
 export function projectedRoutineSlot(st, cfg, routine) {
   if (!cfg || !routine || routine.excludeFromProgression === true) return cfg
-  if (modeOf(cfg) !== 'reps' || isPyramid(cfg) || (isBw(cfg) && !(Number(cfg.weight) > 0))) return cfg
+  const mode = modeOf(cfg)
+  if (mode !== 'reps' || isPyramid(cfg)) return cfg
+  const currentPolicy = policyFor(cfg, routine, mode, profileRule(st))
+  const splitSt = currentPolicy === 'rpt' ? gymSplitView(st, cfg.id) : null
+  const rptBelt = currentPolicy === 'rpt' && isRptCalisthenics(cfg, splitSt) && !isAssisted(cfg)
+    ? isZeroBeltLoad(
+      cfg,
+      sessionsFor(splitSt, cfg.id, !cfg.prog ? { ...cfg, prog: 'rpt' } : cfg, routine?.id).filter(x => x.mode === 'reps'),
+      currentPolicy,
+      splitSt
+    )
+    : false
+  if (isBw(cfg) && !(Number(cfg.weight) > 0) && !rptBelt) return cfg
   const built = buildPlannedEntry(st, cfg, routine)
   const w = built?.target?.weight
-  return w != null && (w > 0 || (w === 0 && isAssisted(cfg) && Number(cfg.weight) > 0)) ? { ...cfg, weight: w } : cfg
+  return w != null && (w > 0 || (w === 0 && (isAssisted(cfg) || rptBelt) && Number(cfg.weight) > 0)) ? { ...cfg, weight: w } : cfg
 }
 
 const TARGET_HELPERS = { modeOf, isPerSide }

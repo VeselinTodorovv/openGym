@@ -51,6 +51,7 @@ import Icon from '../components/Icon.jsx'
 import { Button, Check, NumberField } from '../components/ui.jsx'
 import { defaultIncrement, weightIncrement, stepWeight } from '../lib/progression.js'
 import { rptTargetRirs, applyReactiveRpt } from '../lib/backoff.js'
+import { isRptCalisthenics, rptBodyLoadFor } from '../lib/bw-load.js'
 import { normalizeRepRange } from '../lib/rep-range.js'
 import { progressionGuidance } from '../lib/progression-copy.js'
 import { rpeAs } from '../lib/programmes.js'
@@ -147,7 +148,9 @@ function rerampOpen(s, e, i) {
   const cfg = { ...(e.target || {}), id: e.id }
   if (modeOf(cfg) !== 'reps') return
   const V = gymStateFor(s, e.id)
-  e.sets = liveReramp(e.sets, dropGrid(V, cfg), barFloor(V, e.id), isAssisted(cfg))
+  const floor = barFloor(V, e.id)
+  const allowZeroTarget = !!e?.target?.rpt && isRptCalisthenics(cfg, V) && !isAssisted(cfg) && !(floor > 0)
+  e.sets = liveReramp(e.sets, dropGrid(V, cfg), floor, isAssisted(cfg), allowZeroTarget ? { allowZeroTarget: true } : undefined)
 }
 
 function cascadeSpecFor(_s, e) {
@@ -160,6 +163,15 @@ function rptSpecFor(s, e) {
   const cfg = { ...(e?.target || {}), id: e?.id }
   if (modeOf(cfg) !== 'reps' || !e?.target?.rpt || isAssisted(cfg)) return null
   const V = gymStateFor(s, e.id)
+  const floor = barFloor(V, e.id)
+  const activeRef = s?.active ? {
+    d: s.active.d,
+    start: s.active.start,
+    ...(Number(s.active.bw) > 0 ? { bw: shownWeight(s, e.id, Number(s.active.bw)) } : {}),
+  } : null
+  const bw = rptBodyLoadFor(V, cfg, activeRef)
+  const allowZero = bw > 0 && !(floor > 0)
+  const canZeroManual = isRptCalisthenics(cfg, V) && !(floor > 0)
   const range = normalizeRepRange(
     e.target.rpt.reps || e.planned?.reps || cfg.reps || 10,
     e.target.rpt.repsMin ?? e.planned?.repsMin ?? cfg.repsMin,
@@ -171,8 +183,10 @@ function rptSpecFor(s, e) {
     ramp: e.target.rpt.ramp ?? cfg.rptRamp,
     repsMin: range.repsMin,
     reps: range.reps,
-    grid: backoffGrid(V, cfg),
-    floor: barFloor(V, e.id),
+    grid: backoffGrid(V, cfg, { allowZero }),
+    floor,
+    bw,
+    canZeroManual,
   }
 }
 
@@ -205,7 +219,7 @@ function reapplyReactiveRpt(s, e, { resetIfNoneDone = false } = {}) {
   if (lastDone != null) e.sets = applyReactiveRpt(e.sets, lastDone, spec)
   else if (resetIfNoneDone) {
     const topW = Number(firstRow?.w) || 0
-    if (topW > 0) {
+    if (topW > 0 || ((spec.bw > 0 || spec.canZeroManual) && Number(firstRow?.w) === 0)) {
       e.sets = e.sets.map((row, idx) => (
         work.slice(1).includes(idx) && !isSideSet(row) && !row.done && row.weightOrigin !== 'manual'
           ? { ...row, w: topW }

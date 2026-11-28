@@ -308,7 +308,7 @@ export function dropGrid(S, cfg) {
  * or under `prev` when custom plates are counted (stepping down one plate jump only if nearest
  * rounding equals `prev`), else on the exercise's weight step.
  */
-export function backoffGrid(S, cfg) {
+export function backoffGrid(S, cfg, { allowZero = false } = {}) {
   const owned = ownedWeightsFor(S, cfg)
   if (owned) return owned
   const kind = loadKindFor(S, cfg)
@@ -319,7 +319,7 @@ export function backoffGrid(S, cfg) {
       const per = kind === 'pairs' ? 2 : 1
       const stepQ = per / Q
       const smallestPlate = inv.length ? inv[inv.length - 1].w : 0
-      const minLoad = base > 0 ? base : (smallestPlate > 0 ? per * smallestPlate : 0)
+      const minLoad = base > 0 ? base : (allowZero ? 0 : (smallestPlate > 0 ? per * smallestPlate : 0))
       const atOrUnder = w => {
         if (w <= base) return base > 0 ? base : 0
         const { perSide, missing } = rowLoad(kind, w, base, inv)
