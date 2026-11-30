@@ -1030,12 +1030,18 @@ export function nextPrescription(S, cfg, routine, opts = {}) {
       const effortEnforced = minRir > 0 && scale !== 'none' && set1.rir != null
       const cap = top + BRIDGE_EXTRA_PER_LIMB * step
       if (effortEnforced && set1.rir < minRir - 1e-9) {
-        const holdReps = Math.min(cap, Math.max(top, set1.r))
+        const up = topped(w) ? w : harder(w, inc)
+        const bridgeBlocked = !topped(w) && !!evaluateRptBridge({
+          S, cfg, last, opts, policy, unit,
+          w, up, bottom, top, set1, assisted,
+          minRir,
+        })
+        const holdReps = bridgeBlocked ? Math.min(cap, Math.max(top, set1.r)) : top
         const loggedVal = scale === 'rpe' ? Math.round((10 - set1.rir) * 10) / 10 : Math.round(set1.rir * 10) / 10
         const why = scale === 'rpe'
           ? ['Top set hit {0} reps at RPE {1} (above RPE {2}). Hold {3} {4} until it moves cleaner.', set1.r, loggedVal, 10 - minRir, w, unit]
           : ['Top set hit {0} reps with {1} RIR (need {2}+ RIR). Hold {3} {4} until you have more in reserve.', set1.r, loggedVal, minRir, w, unit]
-        return { policy, kind: 'hold', weight: w, reps: holdReps, ...(holdReps > top ? { rptBackoffReps: top } : {}), why }
+        return { policy, kind: 'hold', weight: w, reps: holdReps, ...(bridgeBlocked && holdReps > top ? { rptBackoffReps: top } : {}), why }
       }
       if (topped(w)) return toppedOut(w, { reps: top })
       const up = harder(w, inc)

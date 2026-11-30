@@ -219,6 +219,17 @@ describe('Phase 2 Commit 1: rpt coarse-jump bridge', () => {
     rHighCap.train(() => ({ w: 5, r: 31, rpe: 9 }))
     expect(rHighCap.open().plan).toMatchObject({ kind: 'hold', weight: 5, reps: 31, rptBackoffReps: 25 })
     expect(rHighCap.open().plan.why[7]).toBe(38)
+
+    // Unilateral 15-25/side (30-50 combined, stride = 2, cap = 62 combined)
+    const rHighSide = rig({ id: LAT_RAISE, sets: 3, reps: 50, repsMin: 30, weight: 5, inc: 2.5, side: true, prog: 'rpt' })
+    rHighSide.train(s => ({
+      ...s, w: 5, r: 62, rpe: 9,
+      sides: { L: { w: 5, r: 31, rpe: 9, done: true }, R: { w: 5, r: 31, rpe: 9, done: true } },
+    }))
+    const openHighSide = rHighSide.open()
+    expect(openHighSide.plan).toMatchObject({ kind: 'hold', weight: 5, reps: 62, rptBackoffReps: 50 })
+    expect(openHighSide.plan.why[7]).toBe(76)
+    expect(work(openHighSide.sets).map(s => s.r)).toEqual([62, 50, 50])
   })
 
   it('uses Option A (reserveRir = 0) for topMinRir = 0 on a 2-set RPE 10 -> 10 lift and enforces topMinRir = 1 / 2 gates', () => {
@@ -226,6 +237,13 @@ describe('Phase 2 Commit 1: rpt coarse-jump bridge', () => {
     const hit80 = rig({ id: BENCH, sets: 2, reps: 8, repsMin: 6, weight: 80, inc: 2.5, topMinRir: 0, rptRir: [0, 0], prog: 'rpt' })
     hit80.train(() => ({ w: 80, r: 8, rpe: 10 }))
     expect(hit80.open().plan).toMatchObject({ kind: 'up', weight: 82.5, reps: 6 })
+
+    // 50 -> 55 on 6-8 with topMinRir = 0: bridges at 8, unlocks at 10 (logged RPE 10 AND blank RPE match 0 RIR)
+    const hit50 = rig({ id: BENCH, sets: 2, reps: 8, repsMin: 6, weight: 50, inc: 5, topMinRir: 0, rptRir: [0, 0], prog: 'rpt' })
+    hit50.train(() => ({ w: 50, r: 8, rpe: 10 }))
+    expect(hit50.open().plan).toMatchObject({ kind: 'hold', weight: 50, reps: 9 })
+    hit50.train(() => ({ w: 50, r: 10 })) // blank RPE assumes 0 RIR under Option A -> proj = 6.36 >= 6
+    expect(hit50.open().plan).toMatchObject({ kind: 'up', weight: 55, reps: 6 })
 
     const hit10 = rig({ id: LAT_RAISE, sets: 2, reps: 10, repsMin: 6, weight: 10, inc: 2.5, topMinRir: 0, rptRir: [0, 0], prog: 'rpt' })
     hit10.train(() => ({ w: 10, r: 15, rpe: 10 }))
@@ -261,6 +279,13 @@ describe('Phase 2 Commit 1: rpt coarse-jump bridge', () => {
     expect(flatPlan).toMatchObject({ kind: 'hold', weight: 10, reps: 13, rptBackoffReps: 10 })
     expect(flatPlan.why[0]).toContain('micro-load')
 
+    // 4 flat sessions AT cap (15 -> 20, 15 x 16 @ RPE 9 x 4) -> cap message wins over flat-run message
+    const rFlatCap = rig({ id: LAT_RAISE, sets: 3, reps: 10, repsMin: 6, weight: 15, inc: 5, prog: 'rpt' })
+    for (let i = 0; i < 4; i++) rFlatCap.train(() => ({ w: 15, r: 16, rpe: 9 }))
+    const flatCapPlan = rFlatCap.open().plan
+    expect(flatCapPlan).toMatchObject({ kind: 'hold', weight: 15, reps: 16, rptBackoffReps: 10 })
+    expect(flatCapPlan.why[0]).toContain('bridge cap')
+
     // Owned dumbbells (10 -> 15 kg jump) + toppedOut rack ceiling
     const dbCfg = { id: LAT_RAISE, sets: 3, reps: 10, repsMin: 6, weight: 10, prog: 'rpt' }
     const rDb = rig(dbCfg, { state: { dumbbells: withDumbbells(null, [10, 15]) } })
@@ -269,11 +294,13 @@ describe('Phase 2 Commit 1: rpt coarse-jump bridge', () => {
     rDb.train(() => ({ w: 15, r: 10, rpe: 9 }))
     expect(rDb.open().plan.why[0]).toContain('heaviest dumbbell')
 
-    // Custom machine stack (20 -> 30 kg jump)
+    // Custom machine stack (20 -> 30 kg jump) + toppedOut whole stack
     const stackCfg = { id: CABLE_ROW, sets: 3, reps: 10, repsMin: 6, weight: 20, prog: 'rpt' }
     const rStack = rig(stackCfg, { state: { stackWeights: withStack({}, CABLE_ROW, [10, 20, 30]) } })
     rStack.train(() => ({ w: 20, r: 10, rpe: 9 }))
     expect(rStack.open().plan).toMatchObject({ kind: 'hold', weight: 20, reps: 11 })
+    rStack.train(() => ({ w: 30, r: 10, rpe: 9 }))
+    expect(rStack.open().plan.why[0]).toContain('whole stack')
 
     // Unit pin (kg profile, exercise pinned to lb: 15 -> 20 lb caps at 16)
     const pinCfg = { id: LAT_RAISE, sets: 3, reps: 10, repsMin: 6, weight: 15 / 2.2046226218, inc: 5 / 2.2046226218, prog: 'rpt' }
@@ -283,6 +310,15 @@ describe('Phase 2 Commit 1: rpt coarse-jump bridge', () => {
     expect(pinPlan).toMatchObject({ kind: 'hold', reps: 16 })
     expect(pinPlan.why[2]).toBe(20)
     expect(pinPlan.why[3]).toBe('lb')
+
+    // Reverse unit pin (lb profile, exercise pinned to kg: 15 -> 20 kg caps at 16)
+    const pinKgCfg = { id: LAT_RAISE, sets: 3, reps: 10, repsMin: 6, weight: 15 * 2.2046226218, inc: 5 * 2.2046226218, prog: 'rpt' }
+    const rPinKg = rig(pinKgCfg, { state: { unit: 'lb', exUnit: withExUnit({}, LAT_RAISE, 'kg', 1) } })
+    rPinKg.train(() => ({ w: 15 * 2.2046226218, r: 16, rpe: 9 }))
+    const pinKgPlan = rPinKg.open().plan
+    expect(pinKgPlan).toMatchObject({ kind: 'hold', reps: 16 })
+    expect(pinKgPlan.why[2]).toBe(20)
+    expect(pinKgPlan.why[3]).toBe('kg')
 
     // Assisted exercise stays completely unchanged (20 -> 15 kg help jumps at 10 reps)
     const rAssist = rig({ id: ASSISTED_PULL, sets: 3, reps: 10, repsMin: 6, weight: 20, inc: 5, prog: 'rpt' })
@@ -332,6 +368,77 @@ describe('Phase 2 Commit 1: rpt coarse-jump bridge', () => {
     expect(nextPrescription(withActive, vestCfg, rActiveBw.routine)).toMatchObject({
       kind: 'hold', weight: 0, reps: 9,
     })
+
+    // 6. opts.today selects the nearest dated weigh-in for bwNow (e.g. bulk 50 -> 80 kg shifts Wnext to 90 kg -> bridges)
+    const rDated = rig(vestCfg, {
+      state: {
+        bodyweight: [
+          { d: '2026-04-01', w: 50, t: 10 },
+          { d: '2026-04-18', w: 80, t: 20 },
+        ],
+      },
+    })
+    rDated.train(() => ({ w: 0, r: 6, rpe: 9 }), { d: '2026-04-01' })
+    rDated.train(() => ({ w: 0, r: 14, rpe: 9 }), { d: '2026-04-02' })
+    // On 2026-04-03 (bwNow = 50 kg): 50 x 14 @ 1 RIR -> proj@60 = 6.5 >= 6 -> jumps to +10 kg
+    expect(nextPrescription(rDated.st, vestCfg, rDated.routine, { today: '2026-04-03' })).toMatchObject({
+      kind: 'up', weight: 10, reps: 6,
+    })
+    // On 2026-04-20 (bwNow = 80 kg): Wcur = 50, Wnext = 90 -> proj < 6 -> holds at cap = 14
+    expect(nextPrescription(rDated.st, vestCfg, rDated.routine, { today: '2026-04-20' })).toMatchObject({
+      kind: 'hold', weight: 0, reps: 14, rptBackoffReps: 8,
+    })
+  })
+
+  it('effort-gate regression: keeps repsMax (10) on 20 reps above effort limit unless bridge applies and next load is still infeasible', () => {
+    // 1. Assisted (20 -> 15 kg help, 6-10, 20 reps @ RPE 10): restores reps: 10, no rptBackoffReps
+    const rAssist = rig({ id: ASSISTED_PULL, sets: 3, reps: 10, repsMin: 6, weight: 20, inc: 5, warmupSets: 1, prog: 'rpt' })
+    rAssist.train(() => ({ w: 20, r: 20, rpe: 10 }))
+    const oAssist = rAssist.open()
+    expect(oAssist.plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 20, reps: 10 })
+    expect(oAssist.plan.rptBackoffReps).toBeUndefined()
+    expect(work(oAssist.sets).map(s => s.r)).toEqual([10, 10, 10])
+    expect(oAssist.sets.filter(isWarmupRow).map(s => s.r)).toEqual([10])
+
+    // 2. Bypassed weighted push-up (10 -> 12.5 kg, 6-10, 20 reps @ RPE 10): restores reps: 10, no rptBackoffReps
+    const rPush = rig({ id: WEIGHTED_PUSHUP, sets: 3, reps: 10, repsMin: 6, weight: 10, inc: 2.5, warmupSets: 1, prog: 'rpt' }, {
+      state: { bodyweight: [{ d: '2026-04-01', w: 80, t: 10 }] },
+    })
+    rPush.train(() => ({ w: 10, r: 20, rpe: 10 }))
+    const oPush = rPush.open()
+    expect(oPush.plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 10, reps: 10 })
+    expect(oPush.plan.rptBackoffReps).toBeUndefined()
+    expect(work(oPush.sets).map(s => s.r)).toEqual([10, 10, 10])
+    expect(oPush.sets.filter(isWarmupRow).map(s => s.r)).toEqual([10])
+
+    // 3. Eligible calisthenics missing bodyweight (10 -> 12.5 kg, 6-10, 20 reps @ RPE 10): restores reps: 10, no rptBackoffReps
+    const rNoBw = rig({ id: WEIGHTED_PULLUP, sets: 3, reps: 10, repsMin: 6, weight: 10, inc: 2.5, warmupSets: 1, prog: 'rpt' })
+    rNoBw.train(() => ({ w: 10, r: 20, rpe: 10 }))
+    const oNoBw = rNoBw.open()
+    expect(oNoBw.plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 10, reps: 10 })
+    expect(oNoBw.plan.rptBackoffReps).toBeUndefined()
+    expect(work(oNoBw.sets).map(s => s.r)).toEqual([10, 10, 10])
+    expect(oNoBw.sets.filter(isWarmupRow).map(s => s.r)).toEqual([10])
+
+    // 4. Feasible external-load jump (80 -> 82.5 kg, 6-10, 20 reps @ RPE 10 -> proj@82.5 = 17.5 >= 6): restores reps: 10, no rptBackoffReps
+    const rFeas = rig({ id: BENCH, sets: 3, reps: 10, repsMin: 6, weight: 80, inc: 2.5, warmupSets: 1, prog: 'rpt' })
+    rFeas.train(() => ({ w: 80, r: 20, rpe: 10 }))
+    const oFeas = rFeas.open()
+    expect(oFeas.plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 80, reps: 10 })
+    expect(oFeas.plan.rptBackoffReps).toBeUndefined()
+    expect(work(oFeas.sets).map(s => s.r)).toEqual([10, 10, 10])
+    expect(oFeas.sets.filter(isWarmupRow).map(s => s.r)).toEqual([10])
+
+    // 5. Infeasible external-load jump (10 -> 15 kg [+50%], 6-10, 20 reps @ RPE 10 -> proj@15 = 2.3 < 6):
+    // keeps capped bridge goal (16) on Set 1 while back-offs and warm-ups stay at 10 and target.rpt stays 6-10
+    const rInfeas = rig({ id: LAT_RAISE, sets: 3, reps: 10, repsMin: 6, weight: 10, inc: 5, warmupSets: 1, prog: 'rpt' })
+    rInfeas.train(() => ({ w: 10, r: 20, rpe: 10 }))
+    const oInfeas = rInfeas.open()
+    expect(oInfeas.plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 10, reps: 16, rptBackoffReps: 10 })
+    expect(oInfeas.plan.why[0]).toContain('above RPE')
+    expect(oInfeas.target.rpt).toEqual({ rirs: [2, 1, 0], repsMin: 6, reps: 10 })
+    expect(work(oInfeas.sets).map(s => s.r)).toEqual([16, 10, 10])
+    expect(oInfeas.sets.filter(isWarmupRow).map(s => s.r)).toEqual([10])
   })
 
   it('bypasses bridge for non-eligible bodyweight, weighted push-up/muscle-up, rope, and suspension trainer while bridging external loads and explicit bodyweight: false', () => {
