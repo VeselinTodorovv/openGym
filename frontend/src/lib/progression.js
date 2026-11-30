@@ -409,7 +409,7 @@ export function readSession(entry, fallback, { S = null, priorBelt = false } = {
       && !!entry?.target?.rpt
       && entry?.target?.weight === 0
       && isRptCalisthenics(mergedCfg, S)
-      && (priorBelt || Number(entry?.planned?.weight) > 0 || Number(fallback?.weight) > 0)
+      && (isBw(mergedCfg) || priorBelt || Number(entry?.planned?.weight) > 0 || Number(fallback?.weight) > 0)
     const harderAttempt = topSet && (
       prescribedTop > 0
         ? (assistedEntry ? topSet.w < prescribedTop - 0.05 : topSet.w > prescribedTop + 0.05)
@@ -468,12 +468,30 @@ export function sessionsFor(S, exId, fallback, rid) {
   return sessionsIn(S, exId, fallback, null)
 }
 
+function entryHasBeltLoad(entry) {
+  if (!entry) return false
+  if (Number(entry.target?.weight) > 0 || Number(entry.planned?.weight) > 0) return true
+  return (entry.sets || []).some(s => {
+    if (!s || !s.done || isWarmupRow(s)) return false
+    const w = isSideSet(s)
+      ? Math.max(Number(s.sides.L?.w) || 0, Number(s.sides.R?.w) || 0)
+      : Number(s.w) || 0
+    return w > 0
+  })
+}
+
 function sessionsIn(S, exId, fallback, rid) {
   const out = []
   let priorBelt = false
   ;(S.workouts || []).forEach(w => {
     const entry = (w.entries || []).find(e => e && e.id === exId && (!rid || entryRoutineId(w, e) === rid))
-    if (!entry) return
+    if (!entry) {
+      if (rid) {
+        const other = (w.entries || []).find(e => e && e.id === exId && !entryExcluded(w, e) && e.sets?.some(s => s.done && !isWarmupRow(s)))
+        if (entryHasBeltLoad(other)) priorBelt = true
+      }
+      return
+    }
     // A session that does not count for this exercise cannot become the baseline for its next
     // prescription. Exclusion is per-entry now (ENG-11): a legacy whole-workout
     // `excludeFromProgression` flag still excludes every entry; a merged rehab block excludes
@@ -483,7 +501,7 @@ function sessionsIn(S, exId, fallback, rid) {
     if (!entry.sets.some(s => s.done && !isWarmupRow(s))) return
     const slot = entryRoutineId(w, entry)
     const read = readSession(entry, fallback, { S, priorBelt })
-    if (Number(read.weight) > 0 || Number(read.target?.weight) > 0 || Number(entry.planned?.weight) > 0) priorBelt = true
+    if (Number(read.weight) > 0 || Number(read.topSet?.w) > 0 || Number(read.target?.weight) > 0 || Number(entry.planned?.weight) > 0) priorBelt = true
     out.push({
       d: w.d,
       ...(Number.isFinite(w.start) ? { start: w.start } : {}),
@@ -656,7 +674,7 @@ export function isZeroBeltLoad(cfg, sessions = [], currentPolicy = null, S = nul
   if (!isRptCalisthenics(cfg, S)) return false
   if (Number(cfg.weight) > 0) return true
   return Array.isArray(sessions) && sessions.some(s =>
-    Number(s?.weight) > 0 || Number(s?.target?.weight) > 0 || Number(s?.planned?.weight) > 0
+    Number(s?.weight) > 0 || Number(s?.topSet?.w) > 0 || Number(s?.target?.weight) > 0 || Number(s?.planned?.weight) > 0
   )
 }
 

@@ -1441,4 +1441,71 @@ describe('Phase 1: Weighted calisthenics system-mass RPT & 0 kg belt continuity'
       }
     }
   })
+
+  it('keeps 0 kg after failed +2.5 kg attempt across borrowed routines and deleted belted history while preserving first-attempt weight entry', () => {
+    // 1. Borrowed routine ('0652' and '0841', routine-inherited rpt, cfg.weight = 0):
+    // Routine A deloads belted work to 0 kg; Routine B borrows that 0 kg state, Set 1 fails +2.5 x 4 -> Routine B stays at 0 kg x 6.
+    for (const id of [PULLUP, WEIGHTED_PULLUP]) {
+      const slotA = { id, sets: 3, reps: 10, repsMin: 6, weight: 0, inc: 2.5 }
+      const rA = rig(slotA, { routine: { id: 'r-pull-a', prog: 'rpt' }, bodyweight: [{ d: '2026-04-01', w: 80, t: 100 }] })
+      rA.train(() => ({ w: 2.5, r: 4, rpe: 10 }))
+      rA.train(() => ({ w: 2.5, r: 5, rpe: 10 }))
+      rA.train(() => ({ w: 2.5, r: 4, rpe: 10 }))
+      expect(rA.open().plan).toMatchObject({ policy: 'rpt', kind: 'deload', weight: 0, reps: 6 })
+
+      const slotB = { id, sets: 3, reps: 10, repsMin: 6, weight: 0, inc: 2.5 }
+      const routineB = { id: 'r-pull-b', name: 'Pull B', prog: 'rpt', ex: [slotB] }
+      const stWithB = { ...rA.st, routines: [rA.routine, routineB] }
+      const openedB = buildPlannedEntry(stWithB, slotB, routineB)
+      expect(openedB.plan).toMatchObject({ policy: 'rpt', kind: 'deload', weight: 0, reps: 6 })
+      expect(openedB.target.weight).toBe(0)
+      expect(openedB.target.rpt).toBeDefined()
+
+      const wB = {
+        id: 'w-b1', d: '2026-04-12', start: 1700900000000, end: 1700901000000,
+        routineId: routineB.id, routineIds: [routineB.id],
+        entries: [{
+          id, rid: routineB.id, target: openedB.target, planned: openedB.planned,
+          sets: openedB.sets.map((s, k) => ({ ...s, w: k === 0 ? 2.5 : 0, r: k === 0 ? 4 : 6, rpe: 10, done: true })),
+        }],
+      }
+      const stAfterB = { ...stWithB, workouts: [...stWithB.workouts, wB] }
+      expect(nextPrescription(stAfterB, slotB, routineB)).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 0, reps: 6 })
+      expect(projectedRoutineSlot(stAfterB, slotB, routineB).weight).toBe(0)
+    }
+
+    // 2. Deleted older belted workouts on '0652' (cfg.weight = 0):
+    // Only w4 survives (target.weight = 0, target.rpt stamped), where Set 1 tried +2.5 x 4 (fail) -> stays at 0 kg x 6.
+    const pullSlot = { id: PULLUP, sets: 3, reps: 10, repsMin: 6, weight: 0, inc: 2.5 }
+    const rDel = rig(pullSlot, { routine: { prog: 'rpt' }, bodyweight: [{ d: '2026-04-01', w: 80, t: 100 }] })
+    rDel.train(() => ({ w: 2.5, r: 4, rpe: 10 }))
+    rDel.train(() => ({ w: 2.5, r: 5, rpe: 10 }))
+    rDel.train(() => ({ w: 2.5, r: 4, rpe: 10 }))
+    rDel.train((s, k) => ({ w: k === 0 ? 2.5 : 0, r: k === 0 ? 4 : 6, rpe: 10 })) // w4: prescribed 0, failed +2.5 x 4
+    const onlyW4 = { ...rDel.st, workouts: [rDel.st.workouts[3]] }
+    expect(nextPrescription(onlyW4, pullSlot, rDel.routine)).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 0, reps: 6 })
+
+    // If the surviving 0 kg workout has NO belt load anywhere (0 x 8 only), it still reverts to unweighted bodyweight.
+    const rNoBelt = rig(pullSlot, { routine: { prog: 'rpt' }, bodyweight: [{ d: '2026-04-01', w: 80, t: 100 }] })
+    rNoBelt.train(() => ({ w: 2.5, r: 4, rpe: 10 }))
+    rNoBelt.train(() => ({ w: 2.5, r: 5, rpe: 10 }))
+    rNoBelt.train(() => ({ w: 2.5, r: 4, rpe: 10 }))
+    rNoBelt.train(() => ({ w: 0, r: 8, rpe: 8 })) // w4: 0 kg only
+    const onlyZeroW4 = { ...rNoBelt.st, workouts: [rNoBelt.st.workouts[3]] }
+    expect(isZeroBeltLoad(pullSlot, sessionsFor(onlyZeroW4, PULLUP, { ...pullSlot, prog: 'rpt' }, rNoBelt.routine.id), 'rpt', onlyZeroW4)).toBe(false)
+    expect(nextPrescription(onlyZeroW4, pullSlot, rNoBelt.routine).why[0]).toMatch(/Bodyweight/)
+
+    // 3. Preserved current behavior:
+    // (a) First-ever belt attempt (+2.5 x 4) on an unweighted '0652' slot (no target.rpt) keeps 2.5 kg.
+    const rFirstPull = rig(pullSlot, { routine: { prog: 'rpt' }, bodyweight: [{ d: '2026-04-01', w: 80, t: 100 }] })
+    rFirstPull.train((s, k) => ({ w: k === 0 ? 2.5 : 0, r: k === 0 ? 4 : 6, rpe: 10 }))
+    expect(rFirstPull.open().plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 2.5, reps: 6 })
+
+    // (b) First-ever Session 1 (+2.5 x 4) on an unconfigured '0841' slot (weight: 0, target.rpt stamped on Session 1) keeps 2.5 kg.
+    const wpZeroSlot = { id: WEIGHTED_PULLUP, sets: 3, reps: 10, repsMin: 6, weight: 0, inc: 2.5 }
+    const rFirstWp = rig(wpZeroSlot, { routine: { prog: 'rpt' }, bodyweight: [{ d: '2026-04-01', w: 80, t: 100 }] })
+    expect(rFirstWp.open().target.rpt).toBeDefined()
+    rFirstWp.train((s, k) => ({ w: k === 0 ? 2.5 : 0, r: k === 0 ? 4 : 6, rpe: 10 }))
+    expect(rFirstWp.open().plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 2.5, reps: 6 })
+  })
 })
