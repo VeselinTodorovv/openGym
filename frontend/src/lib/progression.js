@@ -27,6 +27,7 @@ import { backoffAt, RPT_RAMPS, RPT_DEFAULT_RAMP, RPT_RIR_MIN, RPT_RIR_MAX, clamp
 import { ownedWeightsFor, ownedKindFor, ownedUp, ownedDeload, ownedAround } from './dumbbells.js'
 import { rirOf } from './effort.js'
 import { isRptCalisthenics, rptBodyLoadFor } from './bw-load.js'
+import { BRIDGE_EXTRA_PER_LIMB, evaluateRptBridge } from './rpt-bridge.js'
 import { todayISO } from './format.js'
 
 export const POLICIES = ['off', 'linear', 'greyskull', 'double', 'steady', 'triple', 'rpt', 'undulating', 'density', 'ladder', 'time']
@@ -1013,19 +1014,38 @@ export function nextPrescription(S, cfg, routine, opts = {}) {
             : ['Top set missed {0} reps last time. Same weight again ({1} of {2} to go).', bottom, deloadAt - stalls, deloadAt]
       }
     }
+    const topScore = s => (s.topSet?.r || 0) + Math.max(0, Math.min(4, s.topSet?.rir ?? 0)) * 0.5
+    const flatRun = () => {
+      const priorAtWeight = []
+      for (let j = sessions.length - 2; j >= 0 && Math.abs(sessions[j].weight - w) <= 0.05; j--) {
+        if (!sessions[j].topSet || sessions[j].topSet.r < bottom) break
+        priorAtWeight.push(topScore(sessions[j]))
+      }
+      const runLen = priorAtWeight.length + 1
+      return { runLen, flat: runLen >= 4 && topScore(last) <= Math.max(...priorAtWeight) + 1e-9 }
+    }
     if (set1.r >= top) {
       const minRir = rptTopMinRirOf(cfg)
       const scale = effortOf(S)
       const effortEnforced = minRir > 0 && scale !== 'none' && set1.rir != null
+      const cap = top + BRIDGE_EXTRA_PER_LIMB * step
       if (effortEnforced && set1.rir < minRir - 1e-9) {
+        const holdReps = Math.min(cap, Math.max(top, set1.r))
         const loggedVal = scale === 'rpe' ? Math.round((10 - set1.rir) * 10) / 10 : Math.round(set1.rir * 10) / 10
         const why = scale === 'rpe'
           ? ['Top set hit {0} reps at RPE {1} (above RPE {2}). Hold {3} {4} until it moves cleaner.', set1.r, loggedVal, 10 - minRir, w, unit]
           : ['Top set hit {0} reps with {1} RIR (need {2}+ RIR). Hold {3} {4} until you have more in reserve.', set1.r, loggedVal, minRir, w, unit]
-        return { policy, kind: 'hold', weight: w, reps: top, why }
+        return { policy, kind: 'hold', weight: w, reps: holdReps, ...(holdReps > top ? { rptBackoffReps: top } : {}), why }
       }
       if (topped(w)) return toppedOut(w, { reps: top })
       const up = harder(w, inc)
+      const { flat, runLen } = flatRun()
+      const bridged = evaluateRptBridge({
+        S, cfg, last, opts, policy, unit,
+        w, up, bottom, top, set1, assisted,
+        minRir, flat, runLen,
+      })
+      if (bridged) return bridged
       const by = owned ? Math.round((up - w) * 100) / 100 : inc
       return {
         policy, kind: 'up', weight: up, reps: bottom,
@@ -1036,14 +1056,7 @@ export function nextPrescription(S, cfg, routine, opts = {}) {
     }
     if (set1.r >= bottom) {
       const aim = Math.min(top, Math.max(bottom, set1.r + step))
-      const topScore = s => (s.topSet?.r || 0) + Math.max(0, Math.min(4, s.topSet?.rir ?? 0)) * 0.5
-      const priorAtWeight = []
-      for (let j = sessions.length - 2; j >= 0 && Math.abs(sessions[j].weight - w) <= 0.05; j--) {
-        if (!sessions[j].topSet || sessions[j].topSet.r < bottom) break
-        priorAtWeight.push(topScore(sessions[j]))
-      }
-      const runLen = priorAtWeight.length + 1
-      const flat = runLen >= 4 && topScore(last) <= Math.max(...priorAtWeight) + 1e-9
+      const { flat, runLen } = flatRun()
       return {
         policy, kind: 'hold', weight: w, reps: aim,
         why: flat
@@ -1254,30 +1267,39 @@ function undulatingPrescription(S, cfg, { policy, inc, unit, owned, assisted }) 
 export function applyPrescription(sets, p, step = 2.5, floor = 0, assisted = false, opts) {
   // A first session has nothing to prescribe from, except triple/steady/rpt starting their range or back-offs.
   if (!p || p.kind === 'off' || (p.kind === 'first' && !p.rowReps && !p.rowWeights && !(p.policy === 'rpt' && p.reps != null))) return sets
+  let workIdx = -1
   const out = sets.map(s => {
+    const warm = isWarmupRow(s)
+    if (!warm) workIdx++
     // Never rewrite a logged set (a ticked warm-up falling through here would be the data-loss
     // the cascade fix removed, two files over). The prescription speaks to the work rows; an
     // open warm-up only follows the reps or the hold it settled on, because insertWarmupRow
     // copied those from the work row before the policy had spoken. Its weight is re-ramped last.
     if (s.done) return s
-    if (isWarmupRow(s)) {
-      if (p.reps != null && s.r != null) return { ...s, r: p.reps }
+    if (warm) {
+      const warmReps = p.policy === 'rpt' && p.rptBackoffReps > 0 && p.reps != null
+        ? Math.min(p.reps, p.rptBackoffReps)
+        : p.reps
+      if (warmReps != null && s.r != null) return { ...s, r: warmReps }
       if (p.sec != null && s.sec != null) return { ...s, sec: p.sec }
       return s
     }
+    const rowReps = p.policy === 'rpt' && workIdx > 0 && p.rptBackoffReps > 0 && p.reps != null
+      ? Math.min(p.reps, p.rptBackoffReps)
+      : p.reps
     if (isSideSet(s)) {
       const sides = Object.fromEntries(['L', 'R'].map(side => {
         const row = s.sides[side]
         return [side, row.done ? row : { ...row,
           ...(p.weight != null ? { w: p.weight } : {}),
-          ...(p.reps != null ? { r: p.reps / 2 } : {}),
+          ...(rowReps != null ? { r: rowReps / 2 } : {}),
         }]
       }))
       return syncSideAggregate({ ...s, sides })
     }
     const o = { ...s }
     if (p.weight != null) o.w = p.weight
-    if (p.reps != null) o.r = p.reps
+    if (rowReps != null) o.r = rowReps
     if (p.sec != null) o.sec = p.sec
     return o
   })
