@@ -17,11 +17,13 @@ import { workoutText } from './workout-text.js'
 import { cleanNum } from './format.js'
 import { buildPlanBundle, parsePlan, mergePlan } from './plan-share.js'
 import { exUnitTag } from './ex-unit.js'
+import { swapActiveExercise } from './active-exercise-swap.js'
 
 const BENCH = '0025'   // barbell bench press
 const CURL = '0294'    // dumbbell curl
 const FLY = '0596'     // lever seated fly
 const SQUAT = '0043'   // barbell squat, never pinned here
+const WEIGHTED_PULLUP = '0841' // weighted pull-up (eligible rpt calisthenics)
 
 const pin = (unit, id, to, extra = {}) => ({
   unit, workouts: [], routines: [], exWeights: {}, exUnit: withExUnit({}, id, to, 1), ...extra,
@@ -397,5 +399,135 @@ describe('input fields show clean numbers', () => {
     expect(cleanNum(8)).toBe(8)
     expect(cleanNum('')).toBe('')
     expect(cleanNum(null)).toBe(null)
+  })
+})
+
+describe('active.bw conversion in exView and mid-workout RPT paths', () => {
+  it('converts active.bw exactly once whether absent or present, leaves stored state unchanged, and preserves null/missing/unpinned', () => {
+    // kg profile -> lb-pinned exercise (absent and present in active.entries)
+    for (const entries of [[{ id: BENCH, sets: [] }], [{ id: WEIGHTED_PULLUP, sets: [{ w: 10, r: 6 }] }]]) {
+      const S = pin('kg', WEIGHTED_PULLUP, 'lb', {
+        active: { id: 'live', d: '2026-04-10', start: 1700000000000, bw: 80, entries },
+      })
+      const V = exView(S, WEIGHTED_PULLUP)
+      expect(V.unit).toBe('lb')
+      expect(V.active.bw).toBeCloseTo(176.37, 2)
+      // Idempotent: a second exView call does NOT double-convert active.bw
+      expect(exView(V, WEIGHTED_PULLUP).active.bw).toBe(V.active.bw)
+      // Stored active.bw is untouched
+      expect(S.active.bw).toBe(80)
+    }
+
+    // lb profile -> kg-pinned exercise (absent and present in active.entries)
+    for (const entries of [[{ id: BENCH, sets: [] }], [{ id: WEIGHTED_PULLUP, sets: [{ w: 22, r: 6 }] }]]) {
+      const S = pin('lb', WEIGHTED_PULLUP, 'kg', {
+        active: { id: 'live', d: '2026-04-10', start: 1700000000000, bw: 176.4, entries },
+      })
+      const V = exView(S, WEIGHTED_PULLUP)
+      expect(V.unit).toBe('kg')
+      expect(V.active.bw).toBeCloseTo(80.014, 2)
+      expect(exView(V, WEIGHTED_PULLUP).active.bw).toBe(V.active.bw)
+      expect(S.active.bw).toBe(176.4)
+    }
+
+    // Unpinned exercise returns stored state as-is
+    const unpinned = pin('kg', WEIGHTED_PULLUP, 'lb', {
+      active: { id: 'live', d: '2026-04-10', bw: 80, entries: [{ id: BENCH, sets: [] }] },
+    })
+    expect(exView(unpinned, SQUAT)).toBe(unpinned)
+    expect(exView(unpinned, SQUAT).active.bw).toBe(80)
+
+    // Missing, null, or empty active.bw is never turned into 0 (absent or present)
+    for (const bwCase of [{}, { bw: null }, { bw: undefined }, { bw: '' }]) {
+      for (const entries of [[{ id: BENCH, sets: [] }], [{ id: WEIGHTED_PULLUP, sets: [{ w: 10, r: 6 }] }]]) {
+        const S = pin('kg', WEIGHTED_PULLUP, 'lb', { active: { id: 'live', d: '2026-04-10', ...bwCase, entries } })
+        const V = exView(S, WEIGHTED_PULLUP)
+        expect(V.active.bw).toBe(bwCase.bw)
+        expect(V.active.bw).not.toBe(0)
+      }
+    }
+  })
+
+  it('keeps bwThen, bwNow, added weight, and next weight in the same unit across Phase 1 deload and Commit 1 bridge (including real add and swap paths)', () => {
+    // Direction 1: kg profile (80 kg BW) + lb-pinned 0841 (+45 lb, 3 misses of 4 reps) -> Phase 1 Epley deload to 25 lb x 6
+    const w45Stored = 45 / 2.2046226218
+    const inc5Stored = 5 / 2.2046226218
+    const cfgLbInKg = { id: WEIGHTED_PULLUP, sets: 3, reps: 10, repsMin: 6, weight: w45Stored, inc: inc5Stored, prog: 'rpt' }
+    const r1 = { id: 'r1', name: 'Pull', ex: [cfgLbInKg] }
+    const makeMiss = (id, d) => ({
+      id, d, start: new Date(d + 'T12:00:00').getTime(), end: new Date(d + 'T12:30:00').getTime(),
+      routineId: 'r1', routineIds: ['r1'], bw: 80,
+      entries: [{
+        id: WEIGHTED_PULLUP, rid: 'r1',
+        target: { ...cfgLbInKg, weight: w45Stored, reps: 6, rpt: { rirs: [2, 1, 0], repsMin: 6, reps: 10 } },
+        planned: { sets: 3, reps: 10, repsMin: 6, weight: w45Stored },
+        sets: [0, 1, 2].map(() => ({ w: w45Stored, r: 4, rpe: 9, done: true })),
+      }],
+    })
+    const baseKg = pin('kg', WEIGHTED_PULLUP, 'lb', {
+      effort: 'rpe',
+      routines: [r1],
+      bodyweight: [{ d: '2026-04-01', w: 80, t: 10 }],
+      workouts: [makeMiss('w1', '2026-04-01'), makeMiss('w2', '2026-04-04'), makeMiss('w3', '2026-04-07')],
+    })
+    const activeAbsentKg = { id: 'live', d: '2026-04-10', start: new Date('2026-04-10T12:00:00').getTime(), bw: 80, entries: [{ id: BENCH, rid: 'r1', sets: [{ w: 80, r: 8, done: false }] }] }
+    const activePresentKg = { ...activeAbsentKg, entries: [{ id: WEIGHTED_PULLUP, rid: 'r1', sets: [{ w: w45Stored, r: 6, done: false }] }] }
+
+    // Real Add Exercise path (`buildSessionEntry`) with exercise absent from active.entries
+    const stAddKg = { ...baseKg, active: activeAbsentKg }
+    const addedKg = buildSessionEntry(stAddKg, WEIGHTED_PULLUP, cfgLbInKg, r1, null)
+    expect(addedKg.plan).toMatchObject({ policy: 'rpt', kind: 'deload', weight: 25, reps: 6 })
+    expect(shownWeight(stAddKg, WEIGHTED_PULLUP, addedKg.target.weight)).toBe(25)
+    expect(stAddKg.active.bw).toBe(80)
+
+    // Real Swap Exercise path (`buildSessionEntry` + `swapActiveExercise`) with exercise absent from active.entries
+    const swapActiveKg = structuredClone(activeAbsentKg)
+    const swappedBuiltKg = buildSessionEntry({ ...baseKg, active: swapActiveKg }, WEIGHTED_PULLUP, cfgLbInKg, r1, swapActiveKg.entries[0])
+    swapActiveExercise(swapActiveKg, 0, { id: WEIGHTED_PULLUP, ...swappedBuiltKg })
+    expect(swapActiveKg.entries[0].plan).toMatchObject({ policy: 'rpt', kind: 'deload', weight: 25, reps: 6 })
+    expect(swapActiveKg.bw).toBe(80)
+
+    // Also matches when exercise is already present in active.entries
+    expect(buildPlannedEntry({ ...baseKg, active: activePresentKg }, cfgLbInKg, r1).plan).toMatchObject({ policy: 'rpt', kind: 'deload', weight: 25, reps: 6 })
+
+    // Direction 2: lb profile (176.4 lb BW) + kg-pinned 0841 (+10 kg x 10 @ RPE 9) -> Commit 1 bridge jumps cleanly to 12.5 kg x 6
+    const w10Stored = 10 * 2.2046226218
+    const inc25Stored = 2.5 * 2.2046226218
+    const cfgKgInLb = { id: WEIGHTED_PULLUP, sets: 3, reps: 10, repsMin: 6, weight: w10Stored, inc: inc25Stored, prog: 'rpt' }
+    const r2 = { id: 'r2', name: 'Pull', ex: [cfgKgInLb] }
+    const baseLb = pin('lb', WEIGHTED_PULLUP, 'kg', {
+      effort: 'rpe',
+      routines: [r2],
+      bodyweight: [{ d: '2026-04-01', w: 176.4, t: 10 }],
+      workouts: [{
+        id: 'w1', d: '2026-04-07', start: new Date('2026-04-07T12:00:00').getTime(), end: new Date('2026-04-07T12:30:00').getTime(),
+        routineId: 'r2', routineIds: ['r2'], bw: 176.4,
+        entries: [{
+          id: WEIGHTED_PULLUP, rid: 'r2',
+          target: { ...cfgKgInLb, weight: w10Stored, reps: 10, rpt: { rirs: [2, 1, 0], repsMin: 6, reps: 10 } },
+          planned: { sets: 3, reps: 10, repsMin: 6, weight: w10Stored },
+          sets: [0, 1, 2].map(() => ({ w: w10Stored, r: 10, rpe: 9, done: true })),
+        }],
+      }],
+    })
+    const activeAbsentLb = { id: 'live', d: '2026-04-10', start: new Date('2026-04-10T12:00:00').getTime(), bw: 176.4, entries: [{ id: BENCH, rid: 'r2', sets: [{ w: 185, r: 8, done: false }] }] }
+    const activePresentLb = { ...activeAbsentLb, entries: [{ id: WEIGHTED_PULLUP, rid: 'r2', sets: [{ w: w10Stored, r: 10, done: false }] }] }
+
+    // Real Add Exercise path (`buildSessionEntry`) with exercise absent from active.entries
+    const stAddLb = { ...baseLb, active: activeAbsentLb }
+    const addedLb = buildSessionEntry(stAddLb, WEIGHTED_PULLUP, cfgKgInLb, r2, null)
+    expect(addedLb.plan).toMatchObject({ policy: 'rpt', kind: 'up', weight: 12.5, reps: 6 })
+    expect(shownWeight(stAddLb, WEIGHTED_PULLUP, addedLb.target.weight)).toBe(12.5)
+    expect(stAddLb.active.bw).toBe(176.4)
+
+    // Real Swap Exercise path (`buildSessionEntry` + `swapActiveExercise`) with exercise absent from active.entries
+    const swapActiveLb = structuredClone(activeAbsentLb)
+    const swappedBuiltLb = buildSessionEntry({ ...baseLb, active: swapActiveLb }, WEIGHTED_PULLUP, cfgKgInLb, r2, swapActiveLb.entries[0])
+    swapActiveExercise(swapActiveLb, 0, { id: WEIGHTED_PULLUP, ...swappedBuiltLb })
+    expect(swapActiveLb.entries[0].plan).toMatchObject({ policy: 'rpt', kind: 'up', weight: 12.5, reps: 6 })
+    expect(swapActiveLb.bw).toBe(176.4)
+
+    // Also matches when exercise is already present in active.entries
+    expect(buildPlannedEntry({ ...baseLb, active: activePresentLb }, cfgKgInLb, r2).plan).toMatchObject({ policy: 'rpt', kind: 'up', weight: 12.5, reps: 6 })
   })
 })

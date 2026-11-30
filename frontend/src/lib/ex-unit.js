@@ -144,10 +144,14 @@ export function exView(S, exId) {
   if (byEx.has(exId)) return byEx.get(exId)
   const from = profileUnit(S), to = exUnitOf(S, exId)
   const [c] = viewFns(S, exId)
-  const session = w => {
-    if (!w || !Array.isArray(w.entries) || !w.entries.some(e => e?.id === exId)) return w
-    const out = { ...w, entries: w.entries.map(e => (e?.id === exId ? viewEntry(S, e) : e)) }
-    if (Number.isFinite(Number(w.bw)) && w.bw != null) out.bw = convertExact(w.bw, from, to, EXACT_VIEW)
+  const hasBw = w => w?.bw != null && w.bw !== '' && Number.isFinite(Number(w.bw))
+  const session = (w, alwaysBw = false) => {
+    if (!w) return w
+    const hasEx = Array.isArray(w.entries) && w.entries.some(e => e?.id === exId)
+    const convertBw = hasBw(w)
+    if (!hasEx && !(alwaysBw && convertBw)) return w
+    const out = hasEx ? { ...w, entries: w.entries.map(e => (e?.id === exId ? viewEntry(S, e) : e)) } : { ...w }
+    if (convertBw) out.bw = convertExact(w.bw, from, to, EXACT_VIEW)
     return out
   }
   const V = { ...S, unit: to }
@@ -158,10 +162,10 @@ export function exView(S, exId) {
     let seen = HISTORY_VIEWS.get(S.workouts)
     if (!seen) HISTORY_VIEWS.set(S.workouts, seen = new Map())
     const key = exId + '|' + from + '|' + to
-    if (!seen.has(key)) seen.set(key, S.workouts.map(session))
+    if (!seen.has(key)) seen.set(key, S.workouts.map(w => session(w)))
     V.workouts = seen.get(key)
   }
-  if (S.active) V.active = session(S.active)
+  if (S.active) V.active = session(S.active, true)
   if (Array.isArray(S.routines)) {
     V.routines = S.routines.map(r => (Array.isArray(r?.ex) && r.ex.some(x => x?.id === exId)
       ? { ...r, ex: r.ex.map(x => (x?.id === exId ? viewTarget(S, exId, x) : x)) } : r))
