@@ -1,7 +1,7 @@
 // The small formatting helpers most screens lean on and no other test pins down: a span of days,
 // a duration that may be unknown, names cased for a toast, volume and plain numbers.
 import { afterEach, describe, expect, it } from 'vitest'
-import { fmtDateRange, durPart, capWords, fmtVol, fmtNum, setWeightDecimals } from './format.js'
+import { fmtDate, fmtDateTime, fmtDateRange, durPart, capWords, fmtVol, fmtNum, setWeightDecimals } from './format.js'
 
 const NOW = new Date('2026-10-19T12:00:00')
 
@@ -22,6 +22,17 @@ describe('fmtDateRange', () => {
   it('is empty with no start', () => {
     expect(fmtDateRange('', '2026-03-01', false, NOW)).toBe('')
     expect(fmtDateRange(null, null, false, NOW)).toBe('')
+  })
+})
+
+describe('fmtDateTime', () => {
+  it('appends 24-hour start time when start timestamp is valid', () => {
+    const start = new Date(2026, 10, 30, 17, 4).getTime()
+    expect(fmtDateTime('2026-11-30', start, true)).toBe(`${fmtDate('2026-11-30', true)} at 17:04`)
+  })
+  it('falls back to date alone when start timestamp is missing or invalid', () => {
+    expect(fmtDateTime('2026-11-30', null, true)).toBe(fmtDate('2026-11-30', true))
+    expect(fmtDateTime('2026-11-30', 0, true)).toBe(fmtDate('2026-11-30', true))
   })
 })
 

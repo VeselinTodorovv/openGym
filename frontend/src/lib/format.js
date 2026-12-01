@@ -34,6 +34,15 @@ export function fmtDate(iso, long, withYear = false) {
   if (Number.isNaN(d.getTime())) return d.toLocaleDateString(dateLocale(), options)
   return formatter(Intl.DateTimeFormat, dateLocale(), options).format(d)
 }
+export function fmtDateTime(iso, startMs, long = true) {
+  const dateStr = fmtDate(iso, long)
+  const ts = Number(startMs)
+  if (!Number.isFinite(ts) || ts <= 0) return dateStr
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return dateStr
+  const time = formatter(Intl.DateTimeFormat, dateLocale(), { hour: '2-digit', minute: '2-digit', hour12: false }).format(d)
+  return t('{0} at {1}', dateStr, time)
+}
 export function fmtChatTimestamp(at, now = Date.now()) {
   const d = new Date(at)
   const day = isoOf(d)
