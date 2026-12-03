@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   POLICIES, POLICIES_FOR, POLICY_NAME, POLICY_DESC, DELOAD_AFTER,
   clampRptRir, defaultRptRirs, isDefaultRptRirs, rptRampOf, rptTargetRirs, rptTopMinRirOf,
-  nextPrescription, readSession, stallCount, sessionsFor, selectDeloadCandidate, isZeroBeltLoad,
+  nextPrescription, readSession, stallCount, sessionsFor, selectDeloadCandidate, isZeroBeltLoad, planChanged,
 } from './progression.js'
 import { isBackoff, snapBackoff, reactiveNextWeight, applyReactiveRpt } from './backoff.js'
 import { backoffGrid, withPlatePairs } from './plates.js'
@@ -1507,5 +1507,53 @@ describe('Phase 1: Weighted calisthenics system-mass RPT & 0 kg belt continuity'
     expect(rFirstWp.open().target.rpt).toBeDefined()
     rFirstWp.train((s, k) => ({ w: k === 0 ? 2.5 : 0, r: k === 0 ? 4 : 6, rpe: 10 }))
     expect(rFirstWp.open().plan).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 2.5, reps: 6 })
+  })
+
+  it('treats rpt as SETS_FREE for planChanged and stallCount, while rep-range edits still reset both', () => {
+    const base = { id: '0025', sets: 3, reps: 10, repsMin: 6, weight: 80, inc: 2.5, prog: 'rpt' }
+    // Changing set count alone is not a plan change under rpt, while rep-range edits are.
+    expect(planChanged({ sets: 3, reps: 10, repsMin: 6 }, { ...base, sets: 4 }, 'rpt')).toBe(false)
+    expect(planChanged({ sets: 3, reps: 10, repsMin: 6 }, { ...base, reps: 12 }, 'rpt')).toBe(true)
+    expect(planChanged({ sets: 3, reps: 10, repsMin: 6 }, { ...base, repsMin: 8 }, 'rpt')).toBe(true)
+
+    // Set-count edit preserves nextPrescription progression (does not reset to "Plan changed").
+    const rSets = rig(base)
+    rSets.train(() => ({ w: 80, r: 8, rpe: 8 }))
+    const fourSets = { ...base, sets: 4 }
+    const afterSetEdit = nextPrescription(rSets.st, fourSets, { ...rSets.routine, ex: [fourSets] })
+    expect(afterSetEdit).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 80, reps: 9 })
+    expect(afterSetEdit.why[0]).not.toMatch(/Plan changed/)
+
+    // Rep-range edit triggers "Plan changed".
+    const newRange = { ...base, repsMin: 8, reps: 12 }
+    const afterRangeEdit = nextPrescription(rSets.st, newRange, { ...rSets.routine, ex: [newRange] })
+    expect(afterRangeEdit.why[0]).toMatch(/Plan changed/)
+
+    // stallCount carries misses across a set-count change (3 sets -> 4 sets -> 4 sets = 3 stalls -> deload),
+    // while a rep-range change between misses breaks the stall streak.
+    const rStall = rig(base)
+    rStall.train(() => ({ w: 80, r: 5, rpe: 10 })) // miss 1 at 3 sets
+    rStall.routine.ex[0] = { ...base, sets: 4 }
+    rStall.train(() => ({ w: 80, r: 5, rpe: 10 })) // miss 2 at 4 sets
+    const sessionsAcrossSetEdit = sessionsFor(rStall.st, base.id, rStall.routine.ex[0], rStall.routine.id)
+    expect(stallCount(sessionsAcrossSetEdit, 'rpt', rStall.routine.ex[0])).toBe(2)
+    rStall.train(() => ({ w: 80, r: 5, rpe: 10 })) // miss 3 at 4 sets -> triggers deload
+    expect(nextPrescription(rStall.st, rStall.routine.ex[0], rStall.routine).kind).toBe('deload')
+
+    const rRangeBreak = rig(base)
+    rRangeBreak.train(() => ({ w: 80, r: 5, rpe: 10 })) // miss 1 at 6-10
+    rRangeBreak.routine.ex[0] = { ...base, repsMin: 8, reps: 12 }
+    rRangeBreak.train(() => ({ w: 80, r: 6, rpe: 10 })) // miss 2 at 8-12 (different rep range)
+    const sessionsAcrossRangeEdit = sessionsFor(rRangeBreak.st, base.id, rRangeBreak.routine.ex[0], rRangeBreak.routine.id)
+    expect(stallCount(sessionsAcrossRangeEdit, 'rpt', rRangeBreak.routine.ex[0])).toBe(1)
+
+    // zeroBelt 0 kg weighted calisthenics under rpt also stays SETS_FREE (does not reset on set-count edit).
+    const wpSlot = { id: WEIGHTED_PULLUP, sets: 3, reps: 10, repsMin: 6, weight: 10, inc: 2.5, prog: 'rpt' }
+    const rZero = rig(wpSlot, { bodyweight: [{ d: '2026-04-01', w: 80, t: 100 }] })
+    rZero.train(() => ({ w: 0, r: 8, rpe: 8 }))
+    const wpFour = { ...wpSlot, sets: 4 }
+    const nextZero = nextPrescription(rZero.st, wpFour, { ...rZero.routine, ex: [wpFour] })
+    expect(nextZero).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 0, reps: 9 })
+    expect(nextZero.why[0]).not.toMatch(/Plan changed/)
   })
 })

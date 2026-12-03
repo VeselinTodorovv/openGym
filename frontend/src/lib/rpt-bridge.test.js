@@ -369,11 +369,11 @@ describe('Phase 2 Commit 1: rpt coarse-jump bridge', () => {
       kind: 'hold', weight: 0, reps: 9,
     })
 
-    // 6. opts.today selects the nearest dated weigh-in for bwNow (e.g. bulk 50 -> 80 kg shifts Wnext to 90 kg -> bridges)
+    // 6. opts.today selects the dated weigh-in for bwNow (e.g. bulk 50 -> 80 kg shifts Wnext to 90 kg -> bridges)
     const rDated = rig(vestCfg, {
       state: {
         bodyweight: [
-          { d: '2026-04-01', w: 50, t: 10 },
+          { d: '2026-04-03', w: 50, t: 10 },
           { d: '2026-04-18', w: 80, t: 20 },
         ],
       },

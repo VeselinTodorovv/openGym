@@ -14,7 +14,7 @@ import { buildPlannedEntry } from './lib/session-start.js'
 import { withExUnit, shownWeight } from './lib/ex-unit.js'
 import { isWarmupRow } from './lib/workout-model.js'
 
-vi.mock('./lib/sound.js', () => ({ beep: vi.fn(), vibrate: vi.fn(), alertBuzz: vi.fn(), unlock: vi.fn(), restOver: vi.fn() }))
+vi.mock('./lib/sound.js', () => ({ beep: vi.fn(), vibrate: vi.fn(), alertBuzz: vi.fn(), unlock: vi.fn(), restOver: vi.fn(), prepareAudio: vi.fn() }))
 vi.mock('./lib/api.js', () => ({ api: vi.fn(() => Promise.resolve({})) }))
 
 const BENCH = EXDB.find(e => e.id === '0025')
@@ -454,7 +454,7 @@ describe('Live Workout reactive RPT set adjustments (custom RPEs + pinned units)
     const midCfg = mountSheet(useUI.getState().sheets.at(-1))
     expect(stepperByLabel(midCfg, 'Weight (kg)')?.querySelector('input')?.value).toBe('65')
     act(() => stepperByLabel(midCfg, 'Sets').querySelector('[aria-label*=": Increase"]').click())
-    act(() => [...midCfg.querySelectorAll('button')].find(b => b.textContent === 'Save').click())
+    act(() => [...midCfg.querySelectorAll('button')].find(b => b.textContent === 'Done').click())
     expect(weightInputs(host)).toHaveLength(4)
     expect(Number(weightInputs(host)[1].value)).toBeLessThan(65)
     expect(Number(weightInputs(host)[3].value)).toBeLessThan(65)
