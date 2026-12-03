@@ -13,12 +13,13 @@ import { logRequest } from './net-log.js'
 import { MOBILE } from './mobile.js'
 import { APK_VARIANTS, APK_VARIANT } from './apk-variant.js'
 
-const REPO = 'DuarteSantos8/openGym'
+const REPO = 'VeselinTodorovv/openGym'
 const LATEST_URL = `https://api.github.com/repos/${REPO}/releases/latest`
 export const RELEASES_PAGE = `https://github.com/${REPO}/releases/latest`
 
 /**
- * Compares two semver strings (e.g. "1.2.11" vs "1.3.0").
+ * Compares two dot-separated version strings (3-part semver like "1.2.11" vs "1.3.0"
+ * or 4-part fork versions like "1.4.5.2" vs "1.4.5.1").
  * Returns  1 if a > b, -1 if a < b, 0 if equal.
  *
  * Build metadata is dropped first. A version that says which build it came from carries it as
@@ -28,10 +29,11 @@ export const RELEASES_PAGE = `https://github.com/${REPO}/releases/latest`
  * "1.3.7" are the same version here. Dropped on both operands, so it holds whichever side
  * carries it.
  */
-function compareSemver(a, b) {
-  const pa = a.replace(/^v/, '').split('+')[0].split('.').map(Number)
-  const pb = b.replace(/^v/, '').split('+')[0].split('.').map(Number)
-  for (let i = 0; i < 3; i++) {
+export function compareSemver(a, b) {
+  const pa = String(a).replace(/^v/, '').split('+')[0].split('.').map(Number)
+  const pb = String(b).replace(/^v/, '').split('+')[0].split('.').map(Number)
+  const len = Math.max(3, pa.length, pb.length)
+  for (let i = 0; i < len; i++) {
     const diff = (pa[i] || 0) - (pb[i] || 0)
     if (diff > 0) return 1
     if (diff < 0) return -1

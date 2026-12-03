@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { checkForUpdate, sha256, resetUpdateCheck, fetchChecksum, pickApk, APK_VARIANT, apkKind } from './update.js'
+import { checkForUpdate, compareSemver, sha256, resetUpdateCheck, fetchChecksum, pickApk, APK_VARIANT, apkKind, RELEASES_PAGE } from './update.js'
 
 // __APP_VERSION__ is defined at build time by vite.config.js (reads package.json).
 // In the test environment vitest applies the same define, so it's available here.
@@ -43,7 +43,8 @@ describe('checkForUpdate', () => {
   it('asks GitHub for the latest published release (never a draft or a beta)', async () => {
     mockFetch({ tag_name: 'v' + __APP_VERSION__, assets: [] })
     await checkForUpdate()
-    expect(globalThis.fetch.mock.calls[0][0]).toBe('https://api.github.com/repos/DuarteSantos8/openGym/releases/latest')
+    expect(globalThis.fetch.mock.calls[0][0]).toBe('https://api.github.com/repos/VeselinTodorovv/openGym/releases/latest')
+    expect(RELEASES_PAGE).toBe('https://github.com/VeselinTodorovv/openGym/releases/latest')
   })
 
   it('reports no update when the latest release matches the current version', async () => {
@@ -226,6 +227,24 @@ describe('semver comparison (via checkForUpdate behavior)', () => {
     // minus one on the minor when possible.
     mockRelease('v' + [MAJ, Math.max(0, MIN - 1), 0].join('.'))
     expect((await checkForUpdate()).hasUpdate).toBe(false)
+  })
+
+  it('compares 4-part fork versions accurately', async () => {
+    expect(compareSemver('1.4.5.2', '1.4.5.1')).toBe(1)
+    expect(compareSemver('1.4.5.1', '1.4.5.2')).toBe(-1)
+    expect(compareSemver('1.4.5.1', '1.4.5.1')).toBe(0)
+    expect(compareSemver('1.4.5.1', '1.4.5')).toBe(1)
+    expect(compareSemver('1.4.5', '1.4.5.1')).toBe(-1)
+    expect(compareSemver('v1.4.5.10', 'v1.4.5.2')).toBe(1)
+    expect(compareSemver('1.4.6', '1.4.5.9')).toBe(1)
+    expect(compareSemver('1.4.5.2+2026-12-03', '1.4.5.2')).toBe(0)
+    expect(compareSemver('1.4.5.2+2026-12-03', '1.4.5.1')).toBe(1)
+
+    // Via checkForUpdate: a 4th-segment bump above the current version is detected as an update
+    const curParts = __APP_VERSION__.split('+')[0].split('.').map(Number)
+    const nextFourth = [curParts[0] || 0, curParts[1] || 0, curParts[2] || 0, (curParts[3] || 0) + 1].join('.')
+    mockRelease('v' + nextFourth)
+    expect((await checkForUpdate()).hasUpdate).toBe(true)
   })
 })
 
