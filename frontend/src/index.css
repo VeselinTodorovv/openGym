@@ -2074,6 +2074,23 @@ button.whdr-gym{color:var(--acc-ink);cursor:pointer}
 }
 .progline.warn{color:var(--gold-ink)}
 .progline svg{flex:none;margin-top:2px}
+/* next-session preview for `rpt`: collapsed by default behind an accessible disclosure button */
+.rpt-next-preview{
+  min-width:0;max-width:100%;margin:6px 0 2px;border-radius:8px;
+  background:var(--surface-2);border-inline-start:2.5px solid var(--acc);
+  font-size:var(--fs-caption);line-height:1.35;color:var(--label-2);
+}
+.rpt-next-preview.warn{border-inline-start-color:var(--gold-ink)}
+.rpt-next-btn{
+  width:100%;min-height:36px;display:flex;align-items:center;justify-content:space-between;
+  gap:8px;padding:6px 10px;text-align:start;color:inherit;font:inherit;border-radius:8px;
+}
+.rpt-next-btn:active{background:var(--press-fill)}
+.rpt-next-main{min-width:0;flex:1;overflow-wrap:anywhere}
+.rpt-next-val{color:var(--label);font-weight:600}
+.rpt-next-preview.warn .rpt-next-val{color:var(--gold-ink)}
+.rpt-next-chev{flex:none;font-size:var(--fs-caption);color:var(--label-2)}
+.rpt-next-why{min-width:0;padding:0 10px 7px;color:var(--label-2);overflow-wrap:anywhere}
 /* Programmes (#159, views/Programmes.jsx): the running one on Home, in Plan and on its own screen.
    Every row keeps to one line on a 320px phone: the name gives way, the chip never does. */
 .prog-chip{max-width:100%;margin:0 0 8px;color:var(--acc-ink)}

@@ -209,3 +209,86 @@ describe('Focus view cardio speed', () => {
     expect(stored()).toBe(8.5)
   })
 })
+
+describe('Focus view rpt next-session preview', () => {
+  const routine = {
+    id: 'r-focus',
+    name: 'Legs',
+    prog: 'rpt',
+    ex: [{ id: SQUAT, sets: 3, repsMin: 6, reps: 10, weight: 100, inc: 5 }],
+  }
+  const rptSquat = () => ({
+    id: SQUAT,
+    rid: 'r-focus',
+    target: { id: SQUAT, mode: 'reps', sets: 3, repsMin: 6, reps: 10, weight: 100, inc: 5, prog: 'rpt', rpt: { rirs: [1, 1, 0], repsMin: 6, reps: 10 } },
+    planned: { sets: 3, repsMin: 6, reps: 10, weight: 100 },
+    plan: { policy: 'rpt', kind: 'hold', weight: 100, reps: 10, why: ['Same weight, aim for {0} reps.', 10] },
+    sets: [
+      { w: 100, r: 10, rpe: 8, done: false },
+      { w: 90, r: 10, done: false },
+      { w: 85, r: 10, done: false },
+    ],
+  })
+
+  it.each(['cards', 'focus'])('starts collapsed after Set 1 completes in %s view, expands/collapses via button and keyboard Tab+Enter/Space, and hides on untick', workoutView => {
+    const S = clone(DEF)
+    S.unit = 'lb'
+    S.effort = 'rpe'
+    S.routines = [routine]
+    S.active = {
+      id: 'preview-' + workoutView, d: '2026-09-28', start: Date.now(), routineIds: ['r-focus'], routineId: 'r-focus',
+      name: 'Legs', bw: null, cur: 0, workoutView, entries: [rptSquat()],
+    }
+    useStore.setState({ S, user: null })
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    act(() => root.render(<MemoryRouter><Workout /></MemoryRouter>))
+
+    expect(container.querySelector('[data-testid="rpt-next-preview"]')).toBeNull()
+
+    // Complete Set 1 (Cards checkbox or Focus Complete set button)
+    if (workoutView === 'focus') {
+      act(() => container.querySelector('button[aria-label="Complete set"]').click())
+    } else {
+      act(() => container.querySelectorAll('[role="checkbox"]')[0].click())
+    }
+    const box = container.querySelector('[data-testid="rpt-next-preview"]')
+    expect(box).toBeTruthy()
+    expect(box.getAttribute('role')).toBeNull()
+    expect(box.getAttribute('aria-live')).toBeNull()
+    const btn = box.querySelector('button.rpt-next-btn')
+    expect(btn.getAttribute('aria-expanded')).toBe('false')
+    expect(box.textContent).toContain('Next time (as things stand):')
+    expect(box.textContent).toContain('105\u00a0lb × 6')
+    expect(box.querySelector('.rpt-next-why')).toBeNull()
+
+    // Tab to button: Enter/Space belong to the button, never ticking Set 2
+    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })) })
+    btn.focus()
+    for (const key of ['Enter', ' ']) {
+      const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      act(() => { btn.dispatchEvent(ev) })
+      expect(ev.defaultPrevented).toBe(false)
+    }
+    expect(useStore.getState().S.active.entries[0].sets[1].done).toBe(false)
+
+    // Expand and collapse
+    act(() => btn.click())
+    expect(btn.getAttribute('aria-expanded')).toBe('true')
+    expect(box.querySelector('.rpt-next-why')?.textContent).toContain('Top set hit 10 reps')
+
+    act(() => btn.click())
+    expect(btn.getAttribute('aria-expanded')).toBe('false')
+    expect(box.querySelector('.rpt-next-why')).toBeNull()
+
+    // Navigate back to Set 1 (if Focus) and untick -> preview disappears
+    if (workoutView === 'focus') {
+      act(() => container.querySelector('button[aria-label="Set 1"]').click())
+      act(() => container.querySelector('button[aria-label="Complete set"]').click())
+    } else {
+      act(() => container.querySelectorAll('[role="checkbox"]')[0].click())
+    }
+    expect(container.querySelector('[data-testid="rpt-next-preview"]')).toBeNull()
+  })
+})

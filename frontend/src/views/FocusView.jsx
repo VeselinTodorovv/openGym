@@ -1,7 +1,9 @@
 import { TempoTag, tempoGuideSheet } from '../components/Tempo.jsx'
 import { tempoOf, guideReps } from '../lib/tempo.js'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useStore } from '../store/useStore.js'
+import RptNextPreview from '../components/RptNextPreview.jsx'
+import { previewNextRptSession } from '../lib/rpt-preview.js'
 import { useUI } from '../store/useUI.js'
 import { exOr } from '../lib/exercises.js'
 import { clampIncline, INCLINE_MAX, INCLINE_STEP, clampLevel, LEVEL_MAX, cardioCol } from '../lib/incline.js'
@@ -136,6 +138,7 @@ export default function FocusView({
   const last = lastEntryFor(S, entry.id)
   const pinnedNote = pinnedNoteFor(S, entry.id)
   const guidance = progressionGuidance(entry.plan)
+  const nextPreview = useMemo(() => previewNextRptSession(live, entryIdx), [live, entryIdx])
   // Exercise operations use indexes, so their local-only epoch discards stale pointers instead
   // of letting a moved, removed, or newly inserted entry inherit one.
   const [pointerState, setPointerState] = useState(() => ({ epoch: pointerEpoch, pointers: new Map() }))
@@ -336,6 +339,7 @@ export default function FocusView({
         {entry.note && <div className="focus-note">{entry.note}</div>}
         {last && <div className="focus-last">{t('Last time')} · {fmtDate(last.d)}</div>}
         {guidance && <button className="focus-guidance" onClick={onProgressionSettings}><Icon name="lightbulb" />{t(guidance.policyLabel)}</button>}
+        {nextPreview && <RptNextPreview preview={nextPreview} entryIdx={entryIdx} />}
       </div>
       <Prescription entry={entry} setIdx={setIdx} unit={S.unit} fallbackRest={S.restSec}>
         <PlanBadge entry={entry} mode={mode} />

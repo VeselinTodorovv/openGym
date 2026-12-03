@@ -4180,5 +4180,111 @@ describe('Phase 1: live Workout weighted calisthenics RPT, active.bw + exUnit, w
     expect(mocks.S.active.entries[0].sets[2]).toMatchObject({ w: 17.5, weightOrigin: WEIGHT_ORIGIN_MANUAL })
     expect(mocks.S.active.entries[0].sets[3].w).toBe(12.5)
   })
+
+  it('renders collapsed next-session preview with aria-expanded, deload accent, keyboard support, no live-region spam, and hides on untick/noProg/compact/editing', async () => {
+    const routine = {
+      id: 'r-push',
+      name: 'Push',
+      prog: 'rpt',
+      ex: [{ id: '0025', sets: 3, repsMin: 6, reps: 10, weight: 80, inc: 2.5 }],
+    }
+    const rptEntry = () => ({
+      id: '0025',
+      rid: 'r-push',
+      target: { id: '0025', mode: 'reps', sets: 3, repsMin: 6, reps: 10, weight: 80, inc: 2.5, prog: 'rpt', rpt: { rirs: [1, 1, 0], repsMin: 6, reps: 10 } },
+      planned: { sets: 3, repsMin: 6, reps: 10, weight: 80 },
+      plan: { policy: 'rpt', kind: 'hold', weight: 80, reps: 8, why: ['Same weight, aim for {0} reps.', 8] },
+      sets: [
+        { w: 80, r: 10, rpe: 8, done: false },
+        { w: 72.5, r: 10, done: false },
+        { w: 70, r: 10, done: false },
+      ],
+    })
+
+    await mount([rptEntry()], 0, {
+      effort: 'rpe',
+      routines: [routine],
+      active: { d: '2026-10-15', routineIds: ['r-push'] },
+    })
+
+    // Hidden before Set 1 is ticked
+    expect(container.querySelector('[data-testid="rpt-next-preview"]')).toBeNull()
+
+    // Tick Set 1 -> appears collapsed by default (only label + target, no reason text, no aria-live/status)
+    await toggleSet(0)
+    await rerender()
+    const box = container.querySelector('[data-testid="rpt-next-preview"]')
+    expect(box).toBeTruthy()
+    expect(box.getAttribute('role')).toBeNull()
+    expect(box.getAttribute('aria-live')).toBeNull()
+    expect(box.querySelector('[aria-live],[role="status"],[role="alert"]')).toBeNull()
+
+    const btn = box.querySelector('button.rpt-next-btn')
+    expect(btn).toBeTruthy()
+    expect(btn.getAttribute('aria-expanded')).toBe('false')
+    expect(box.textContent).toContain('Next time (as things stand):')
+    expect(box.textContent).toContain('82.5\u00a0kg × 6')
+    expect(box.querySelector('.rpt-next-why')).toBeNull()
+
+    // Activate button -> expands reason; activate again -> collapses reason
+    await click(btn)
+    await rerender()
+    expect(btn.getAttribute('aria-expanded')).toBe('true')
+    expect(box.querySelector('.rpt-next-why')?.textContent).toContain('Top set hit 10 reps')
+
+    // Live edit while expanded updates target immediately
+    for (let k = 0; k < 3; k++) {
+      await click(buttonNamed('Set 1: Reps: Decrease'))
+      await rerender()
+    }
+    expect(box.textContent).toContain('80\u00a0kg × 8')
+
+    await click(btn)
+    await rerender()
+    expect(btn.getAttribute('aria-expanded')).toBe('false')
+    expect(box.querySelector('.rpt-next-why')).toBeNull()
+
+    // Unticking Set 1 hides preview
+    await toggleSet(0)
+    await rerender()
+    expect(container.querySelector('[data-testid="rpt-next-preview"]')).toBeNull()
+
+    // Deload preview also starts collapsed while keeping .warn accent
+    const missed = id => ({
+      id, d: '2026-10-01', start: 1000, end: 2000, routineIds: ['r-push'], routineId: 'r-push', name: 'Push',
+      entries: [{
+        id: '0025', rid: 'r-push',
+        target: { id: '0025', mode: 'reps', sets: 3, repsMin: 6, reps: 6, weight: 80, rpt: { rirs: [1, 1, 0], repsMin: 6, reps: 10 } },
+        planned: { sets: 3, repsMin: 6, reps: 10, weight: 80 },
+        sets: [{ w: 80, r: 4, rpe: 10, done: true }],
+      }],
+    })
+    await unmount()
+    const deloadEntry = rptEntry()
+    deloadEntry.sets[0] = { w: 80, r: 4, rpe: 10, done: true }
+    await mount([deloadEntry], 0, {
+      effort: 'rpe',
+      routines: [routine],
+      workouts: [missed('m1'), missed('m2')],
+      active: { d: '2026-10-15', routineIds: ['r-push'] },
+    })
+    const warnBox = container.querySelector('[data-testid="rpt-next-preview"]')
+    expect(warnBox.classList.contains('warn')).toBe(true)
+    expect(warnBox.querySelector('button.rpt-next-btn').getAttribute('aria-expanded')).toBe('false')
+    expect(warnBox.querySelector('.rpt-next-why')).toBeNull()
+
+    // Hides when noProg is set, in Compact (dense) view, or when editingWorkoutId is set
+    mocks.S = { ...mocks.S, active: { ...mocks.S.active, entries: [{ ...deloadEntry, noProg: true }] } }
+    await rerender()
+    expect(container.querySelector('[data-testid="rpt-next-preview"]')).toBeNull()
+
+    mocks.S = { ...mocks.S, active: { ...mocks.S.active, workoutView: 'compact', entries: [deloadEntry] } }
+    await rerender()
+    expect(container.querySelector('[data-testid="rpt-next-preview"]')).toBeNull()
+
+    mocks.S = { ...mocks.S, active: { ...mocks.S.active, workoutView: 'cards', editingWorkoutId: 'w-edit', entries: [deloadEntry] } }
+    await rerender()
+    expect(container.querySelector('[data-testid="rpt-next-preview"]')).toBeNull()
+  })
 })
 
