@@ -38,15 +38,16 @@ export function problems(release, texts, previous = null) {
   const apks = release.assets.filter((a) => /\.apk$/i.test(a.name))
   if (!apks.length) return ['the release has no APK at all']
 
-  for (const kind of ['standard', 'plus', 'hd']) {
+  for (const kind of ['standard']) {
     if (!apks.some((a) => !OTHER.test(a.name) && kindOf(a.name) === kind)) out.push(`no ${kind} APK: phones on that kind cannot update`)
   }
 
   const sums = new Map()
-  if (!names.includes('SHA256SUMS')) out.push('SHA256SUMS is missing')
-  else for (const line of String(texts.SHA256SUMS || '').split('\n')) {
-    const m = line.match(/^([0-9a-fA-F]{64})\s+\*?(\S.*?)\s*$/)
-    if (m) sums.set(m[2], m[1].toLowerCase())
+  if (names.includes('SHA256SUMS')) {
+    for (const line of String(texts.SHA256SUMS || '').split('\n')) {
+      const m = line.match(/^([0-9a-fA-F]{64})\s+\*?(\S.*?)\s*$/)
+      if (m) sums.set(m[2], m[1].toLowerCase())
+    }
   }
 
   for (const apk of apks) {

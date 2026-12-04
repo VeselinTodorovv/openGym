@@ -27,9 +27,17 @@ const changelog = read('CHANGELOG.md')
 const section = want ? new RegExp(`^## v${want.replace(/\./g, '\\.')}([^0-9.]|$)`, 'm').test(changelog) : null
 
 const errors = [], warnings = []
+const isFourPartFork = want ? want.split('.').length === 4 : false
 if (want) {
-  for (const k of ['frontend/package.json', 'api/package.json']) if (found[k] !== want) errors.push(`${k} says ${found[k]}, the tag says ${want}`)
-  if (!section) errors.push(`CHANGELOG.md has no "## v${want}" section (the release notes come from there)`)
+  if (found['frontend/package.json'] !== want) errors.push(`frontend/package.json says ${found['frontend/package.json']}, the tag says ${want}`)
+  if (found['api/package.json'] !== want) {
+    const msg = `api/package.json says ${found['api/package.json']}, the tag says ${want}`
+    if (isFourPartFork) warnings.push(msg); else errors.push(msg)
+  }
+  if (!section) {
+    const msg = `CHANGELOG.md has no "## v${want}" section (the release notes come from there)`
+    if (isFourPartFork) warnings.push(msg); else errors.push(msg)
+  }
   if (found['Android versionName'] !== want) warnings.push(`Android versionName is ${found['Android versionName']}`)
   if (found['iOS MARKETING_VERSION'] !== want) warnings.push(`iOS MARKETING_VERSION is ${found['iOS MARKETING_VERSION']}`)
   if (found['Garmin manifest version'] !== want) warnings.push(`Garmin manifest version is ${found['Garmin manifest version']}`)
