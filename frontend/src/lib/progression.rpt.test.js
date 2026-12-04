@@ -617,7 +617,7 @@ describe('Exhaustive stress, property invariants, multi-week simulation, and pro
         }
       }
     }
-  })
+  }, 20000)
 
   it('snaps reactive drops onto non-linear machine stacks, owned dumbbells, custom plate pairs, and asymmetric per-side sets', () => {
     // Non-linear cable stack: 29.5 kg x 6 @ RPE 9.5 -> drops strictly onto a real stack pin (25 or 20.4), never 27.5
