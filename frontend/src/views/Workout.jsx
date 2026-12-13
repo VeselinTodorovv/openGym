@@ -3,7 +3,7 @@ import { groupRoutines, folderOpen, setFolderOpen } from '../lib/routine-folders
 import SwipeCards from '../components/SwipeCards.jsx'
 import SwipeRow from '../components/SwipeRow.jsx'
 import RptNextPreview from '../components/RptNextPreview.jsx'
-import GymPill from '../components/GymPill.jsx'
+import GymPill, { askSwitchActiveGym } from '../components/GymPill.jsx'
 import { previewNextRptSession } from '../lib/rpt-preview.js'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
@@ -87,7 +87,7 @@ import { startOrPreview } from '../components/StartSheets.jsx'
 import { isPaused, canPause, pauseWorkout, resumeWorkout } from '../lib/workout-pause.js'
 import { SeasonDeco } from '../components/Seasonal.jsx'
 import { entryDbLoad, bellsIn, ownedWeightsFor, stepOwned } from '../lib/dumbbells.js'
-import { sessionGymView, gymsOf, activeGym, gymLabel, switchGym, reRoundOpenSets } from '../lib/gym-inventory.js'
+import { sessionGymView, gymsOf, activeGym, gymLabel } from '../lib/gym-inventory.js'
 import { gymNoteFor } from '../lib/journal.js'
 import { exView, viewEntry, inEntryUnit, shownWeight } from '../lib/ex-unit.js'
 import { setTrendOn, setTrendsFor, trendGlyph, trendLabel } from '../lib/set-trend.js'
@@ -2144,18 +2144,7 @@ function ActiveWorkout() {
   const gymSwitchable = !editing && !A.backfill && gyms.length > 1
   const sessionPin = gymNoteFor(sessionGymView(S))
   const gymShown = editing ? (A.gym?.name || null) : gymSwitchable && gymNow ? gymLabel(gymNow) : null
-  const askSwitchGym = g => {
-    if (!g || g.id === gymNow?.id) return
-    confirmSheet({
-      title: t('Switch to {0}?', gymLabel(g)),
-      message: t('Sets you haven’t done yet move onto the plates, dumbbells and stacks there.'),
-      confirmText: t('Switch'),
-      onConfirm: () => {
-        update(s => { if (switchGym(s, g.id)) reRoundOpenSets(s) })
-        useUI.getState().toast(t('Using {0} equipment', gymLabel(g)))
-      },
-    })
-  }
+  const askSwitchGym = g => askSwitchActiveGym(g, gymNow)
   const openGymMenu = () => menuSheet({
     title: t('Gym'),
     items: gyms.map(g => ({ icon: 'house', label: gymLabel(g), on: g.id === gymNow?.id, onClick: () => askSwitchGym(g) })),

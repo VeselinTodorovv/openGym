@@ -1,12 +1,62 @@
-// Compact active-gym switcher pill for Home and StartChooser (shown only when 2+ gyms exist).
+// Compact active-gym switcher pill for Home and StartChooser (shown only when 2+ gyms exist),
+// plus the shared active-workout gym switch confirmation helper.
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
 import { activeGym, gymLabel, gymsOf, reRoundOpenSets, switchGym } from '../lib/gym-inventory.js'
-import { gymSwapsOf } from '../lib/gym-swaps.js'
-import { menuSheet } from '../sheets.jsx'
-import { openGymSwapsSheet } from './GymSwapsSheet.jsx'
+import { gymSwapsOf, reResolveWorkoutForGym } from '../lib/gym-swaps.js'
+import { confirmSheet, menuSheet } from '../sheets.jsx'
+import { displayName, openGymSwapsSheet } from './GymSwapsSheet.jsx'
 import Icon from './Icon.jsx'
+
+function lockedHoldIndices() {
+  const ui = useUI.getState()
+  const locked = new Set()
+  for (const idx of [ui.work?.owner?.idx, ui.countIn?.owner?.idx]) {
+    if (Number.isInteger(idx)) locked.add(idx)
+  }
+  return locked
+}
+
+export function gymSwitchMessage(swaps, S) {
+  const base = t('Sets you haven’t done yet move onto the plates, dumbbells and stacks there.')
+  if (!swaps?.length) return base
+  return <>
+    <div>{base}</div>
+    <div style={{ marginTop: 10 }}>
+      <div style={{ fontWeight: 600 }}>{t('Will swap:')}</div>
+      {swaps.map(x => (
+        <div key={`${x.index}:${x.fromId}:${x.toId}`}>
+          {displayName(S, x.fromId)} → {displayName(S, x.toId)}
+        </div>
+      ))}
+    </div>
+  </>
+}
+
+export function askSwitchActiveGym(g, currentGym = activeGym(useStore.getState().S)) {
+  if (!g || g.id === currentGym?.id) return
+  const st = useStore.getState().S
+  const live = st?.active && !st.active.editingWorkoutId && !st.active.backfill
+  const { swaps } = live ? reResolveWorkoutForGym(st.active, st, g, { lockedIndices: lockedHoldIndices() }) : { swaps: [] }
+  confirmSheet({
+    title: t('Switch to {0}?', gymLabel(g)),
+    message: gymSwitchMessage(swaps, st),
+    confirmText: t('Switch'),
+    onConfirm: () => {
+      const locked = lockedHoldIndices()
+      useStore.getState().update(s => {
+        if (switchGym(s, g.id)) {
+          if (s.active && !s.active.editingWorkoutId && !s.active.backfill) {
+            s.active = reResolveWorkoutForGym(s.active, s, g, { lockedIndices: locked }).active
+          }
+          reRoundOpenSets(s)
+        }
+      })
+      useUI.getState().toast(t('Using {0} equipment', gymLabel(g)))
+    },
+  })
+}
 
 export default function GymPill() {
   const S = useStore(s => s.S)
@@ -21,6 +71,10 @@ export default function GymPill() {
 
   const selectGym = g => {
     if (!g || g.id === gym?.id) return
+    if (S.active && !S.active.editingWorkoutId && !S.active.backfill) {
+      askSwitchActiveGym(g, gym)
+      return
+    }
     update(s => {
       if (switchGym(s, g.id) && s.active && !s.active.editingWorkoutId && !s.active.backfill) {
         reRoundOpenSets(s)

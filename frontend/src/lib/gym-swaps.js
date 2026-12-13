@@ -6,9 +6,12 @@
 // `inc`, `note`, `dbLoad`, `bodyweight`, `assisted`, `subs`, `subCfg`, `pyramidWeight`, `bands`).
 import { exerciseOf, isBodyweightEq, isCardio } from './exercises.js'
 import { isBw, modeOf } from './history.js'
-import { activeGym, gymsOf } from './gym-inventory.js'
+import { activeGym, gymLabel, gymView, gymsOf, INV_KEYS } from './gym-inventory.js'
 import { currentGymId } from './gym-split.js'
 import { usesBands } from './bands.js'
+import { hasCompletedWork } from './workout-model.js'
+import { setVideoOf } from './set-videos.js'
+import { buildPlannedEntry, builtOutOfProgression } from './session-start.js'
 
 const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v)
 
@@ -194,4 +197,125 @@ export function resolveRoutineSlots(st, routine, gym = gymFor(st)) {
     if (res.cfg?.id) claimed.add(res.cfg.id)
     return res
   })
+}
+
+function findRoutineSlot(entries, idx, baseId, routine) {
+  if (!routine || !Array.isArray(routine.ex)) return null
+  let twinsBefore = 0
+  for (let j = 0; j < idx; j++) {
+    const e = entries[j]
+    if (e && e.rid === routine.id && (e.gymSwapFrom || e.id) === baseId) twinsBefore++
+  }
+  let seen = 0
+  for (const slot of routine.ex) {
+    if (slot?.id === baseId && seen++ === twinsBefore) return slot
+  }
+  return null
+}
+
+function gymViewForSwitch(st, newGym, active) {
+  const viewed = gymView(st, newGym.id)
+  const out = gymsOf(st).some(p => p.id === newGym.id)
+    ? { ...viewed }
+    : {
+      ...viewed,
+      ...Object.fromEntries(INV_KEYS.filter(k => k in newGym).map(k => [k, newGym[k]])),
+    }
+  return {
+    ...out,
+    activeEquipId: newGym.id,
+    active: { ...active, gym: { id: newGym.id, name: gymLabel(newGym) } },
+  }
+}
+
+/**
+ * Purely re-resolves eligible unlogged entries when switching gyms mid-workout.
+ * Entries with any completed set (warm-ups included), filmed set video, active hold timer,
+ * missing `rid`, `addedInSession`, `manualSwapFrom`, `sessionTarget`, or manually swapped
+ * entries stay untouched. Rebuilds only entries whose resolved ID changes, in place, preserving
+ * entry metadata via `{ ...e, ... }` semantics while updating `gymSwapFrom` and `active.gym`.
+ */
+export function reResolveWorkoutForGym(active, st, newGym, { lockedIndices } = {}) {
+  if (!active || !Array.isArray(active.entries) || !newGym || newGym.id == null) {
+    return { active, swaps: [] }
+  }
+
+  const entries = active.entries
+  const routines = Array.isArray(st?.routines) ? st.routines : []
+  const curGym = gymFor(st, active.gym?.id)
+  const curSwaps = gymSwapsOf(curGym)
+  const gymSt = gymViewForSwitch(st, newGym, active)
+
+  const claimedByRid = new Map()
+  const claim = (rid, id) => {
+    if (!rid || !id) return
+    let set = claimedByRid.get(rid)
+    if (!set) { set = new Set(); claimedByRid.set(rid, set) }
+    set.add(id)
+  }
+
+  const resolvedMeta = entries.map((e, i) => {
+    const sets = Array.isArray(e?.sets) ? e.sets : []
+    const baseId = e ? (e.gymSwapFrom || e.id) : null
+    const routine = e?.rid ? routines.find(r => r && r.id === e.rid) || null : null
+    const slot = baseId && routine ? findRoutineSlot(entries, i, baseId, routine) : null
+    const manuallyChangedGymSwap = e?.gymSwapFrom != null && curSwaps[e.gymSwapFrom] !== e.id
+    const locked = !e || !e.id || !e.rid
+      || e.addedInSession === true
+      || e.manualSwapFrom != null
+      || manuallyChangedGymSwap
+      || e.sessionTarget != null
+      || (lockedIndices instanceof Set && lockedIndices.has(i))
+      || sets.some(s => hasCompletedWork(s) || !!setVideoOf(s))
+      || !slot
+
+    if (locked) {
+      if (e?.rid && e?.id) claim(e.rid, e.id)
+      return { locked: true }
+    }
+    return { locked: false, routine, slot }
+  })
+
+  const swaps = []
+  const nextEntries = entries.map((e, i) => {
+    const meta = resolvedMeta[i]
+    if (meta.locked) return e
+    const { routine, slot } = meta
+    let claimed = claimedByRid.get(e.rid)
+    if (!claimed) { claimed = new Set(); claimedByRid.set(e.rid, claimed) }
+
+    const res = resolveGymSlot(slot, newGym, gymSt, routine, claimed)
+    if (!res.swappedFrom && res.cfg?.id !== e.id && claimed.has(res.cfg?.id)) {
+      claim(e.rid, e.id)
+      return e
+    }
+    claim(e.rid, res.cfg.id)
+    if (res.cfg.id === e.id) return e
+
+    const noProg = builtOutOfProgression(e, routine)
+    const { deload, target, plan, planned, carried, sets } = buildPlannedEntry(gymSt, res.cfg, routine, { noProg })
+    const next = {
+      ...e,
+      id: res.cfg.id,
+      target,
+      plan,
+      planned,
+      sets,
+      ...(deload ? { noProg: true } : {}),
+    }
+    if (carried) next.carried = true
+    else delete next.carried
+    if (res.swappedFrom) next.gymSwapFrom = res.swappedFrom
+    else delete next.gymSwapFrom
+
+    swaps.push({ index: i, fromId: e.id, toId: res.cfg.id })
+    return next
+  })
+
+  const nextActive = {
+    ...active,
+    gym: { id: newGym.id, name: gymLabel(newGym) },
+    entries: nextEntries,
+  }
+  return { active: nextActive, swaps }
 }

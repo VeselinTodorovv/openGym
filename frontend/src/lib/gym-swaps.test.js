@@ -1,11 +1,18 @@
 import { describe, it, expect } from 'vitest'
-import { gymSwapsOf, withGymSwap, withoutGymSwap, swapCollisionReason, resolveGymSlot, resolveRoutineSlots } from './gym-swaps.js'
+import { gymSwapsOf, withGymSwap, withoutGymSwap, swapCollisionReason, resolveGymSlot, resolveRoutineSlots, reResolveWorkoutForGym } from './gym-swaps.js'
 import { buildSessionEntries } from './session-start.js'
+import { buildCombinedEntries } from './session-merge.js'
+import { buildCompletedWorkout } from './finish-workout.js'
+import { finishCompare } from './finish-compare.js'
+import { leftoversOf } from './leftovers.js'
+import { withExGym, gymSplitView } from './gym-split.js'
+import { dropBrokenRows } from './backup-sane.js'
+import { convertStateUnit } from './units.js'
 import { cascadeWeight } from './history.js'
 import { weightIncrement } from './progression.js'
 import { backoffGrid } from './plates.js'
 import { switchGym } from './gym-inventory.js'
-import { stampChange, mergeStates } from './sync-merge.js'
+import { stampChange, mergeStates, inUnitOf } from './sync-merge.js'
 
 // Verified catalogue IDs:
 // '0743' = sled hack squat (upper legs, sled machine, default inc 5 kg)
@@ -377,5 +384,248 @@ describe('gym-swaps: session-start integration, deletion cleanup, backup/restore
     const mergedG2 = merged.equipProfiles.find(p => p.id === 'g2')
     expect(mergedG2?.name).toBe('Travel Gym')
     expect(mergedG2?.swaps).toEqual({ [HACK]: LEG_EXT })
+  })
+})
+
+describe('reResolveWorkoutForGym: mid-workout gym switching', () => {
+  const VIDEO_REF = { kind: 'video', hash: 'a'.repeat(64), mime: 'video/mp4', bytes: 1234, sec: 8 }
+
+  it('Main -> Gym B with nothing logged rebuilds swapped slot in place via {...e} semantics and preserves unswapped ref, order, sg, notes, noProg & custom metadata', () => {
+    const rLegs = {
+      id: 'r1',
+      name: 'LEGS',
+      prog: 'rpt',
+      ex: [
+        { id: HACK, sets: 3, repsMin: 6, reps: 8, weight: 180, sg: 'A', rptRir: [2, 1, 0], topMinRir: 2 },
+        { id: BB_CURL, sets: 3, repsMin: 8, reps: 12, weight: 30, sg: 'A', prog: 'double' },
+      ],
+    }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT } }
+    const st = baseState({
+      routines: [rLegs],
+      equipProfiles: [g1, g2],
+      activeEquipId: 'g1',
+      workouts: [{
+        id: 'w-leg-ext', d: '2026-12-01', start: 1000, end: 2000, routineIds: ['r1'], gym: { id: 'g2', name: 'Gym B' },
+        entries: [{
+          id: LEG_EXT, rid: 'r1', gymSwapFrom: HACK,
+          target: { id: LEG_EXT, mode: 'reps', sets: 3, repsMin: 6, reps: 8, weight: 100, rpt: { rirs: [2, 1, 0], repsMin: 6, reps: 8 } },
+          planned: { sets: 3, repsMin: 6, reps: 8, weight: 0 },
+          sets: [{ w: 100, r: 8, rpe: 8, done: true }, { w: 95, r: 8, rpe: 9, done: true }, { w: 90, r: 8, rpe: 10, done: true }],
+        }],
+      }],
+    })
+
+    const built = buildCombinedEntries(st, ['r1'])
+    const active0 = {
+      id: 'w-live', d: '2026-12-13', start: 5000, cur: 0, routineIds: ['r1'], name: 'LEGS',
+      gym: { id: 'g1', name: 'Main' }, note: 'Feel strong today',
+      entries: built.entries.map((e, i) => (i === 0
+        ? { ...e, note: 'Go deep', notePin: true, noProg: true, carried: true, customKeep: 'keep-me' }
+        : e)),
+    }
+
+    const { active: switched, swaps } = reResolveWorkoutForGym(active0, st, g2)
+    expect(swaps).toEqual([{ index: 0, fromId: HACK, toId: LEG_EXT }])
+    expect(switched.gym).toEqual({ id: 'g2', name: 'Gym B' })
+    expect(switched.note).toBe('Feel strong today')
+    expect(switched.cur).toBe(0)
+    // Entry 1 (unswapped BB_CURL) keeps exact object reference
+    expect(switched.entries[1]).toBe(active0.entries[1])
+    // Entry 0 rebuilt in place with {...e} semantics + Gym B 105 kg progression + stale `carried` cleared
+    const e0 = switched.entries[0]
+    expect(e0.id).toBe(LEG_EXT)
+    expect(e0.gymSwapFrom).toBe(HACK)
+    expect(e0.rid).toBe('r1')
+    expect(e0.sg).toBe('A')
+    expect(e0.note).toBe('Go deep')
+    expect(e0.notePin).toBe(true)
+    expect(e0.noProg).toBe(true)
+    expect(e0.customKeep).toBe('keep-me')
+    expect('carried' in e0).toBe(false)
+    expect(e0.sets.map(s => [s.w, s.r])).toEqual([[105, 6], [105, 6], [105, 6]])
+  })
+
+  it('keeps entries with any done set (warm-ups or unilateral limb included), set video, active timer, missing rid, addedInSession, manualSwapFrom, or sessionTarget untouched', () => {
+    const rLegs = {
+      id: 'r1',
+      name: 'LEGS',
+      prog: 'rpt',
+      ex: [
+        { id: HACK, sets: 3, repsMin: 6, reps: 8, weight: 140 },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+        { id: ONE_LEG_EXT, sets: 2, reps: 12, weight: 40, side: true },
+      ],
+    }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT, [BB_CURL]: EZ_CURL, [ONE_LEG_EXT]: EZ_CURL } }
+    const st = baseState({ routines: [rLegs], equipProfiles: [g1, g2], activeEquipId: 'g1' })
+
+    const baseEntries = buildCombinedEntries(st, ['r1']).entries
+    // Entry 0 has ONLY a warm-up done -> must stay untouched; Entry 1 untouched -> swaps BB_CURL -> EZ_CURL; Entry 2 has L side done -> stays untouched
+    const activeWarmupDone = {
+      id: 'w1', d: '2026-12-13', start: 5000, routineIds: ['r1'], gym: { id: 'g1', name: 'Main' },
+      entries: [
+        { ...baseEntries[0], sets: [{ w: 60, r: 8, phase: 'warmup', warmup: true, done: true }, ...baseEntries[0].sets] },
+        baseEntries[1],
+        { ...baseEntries[2], sets: [{ w: 40, r: 12, done: false, sides: { L: { w: 40, r: 6, done: true }, R: { w: 40, r: 6, done: false } } }] },
+        { id: HACK, sets: [{ w: 100, r: 8, done: false }] }, // freestyle (!rid)
+        { ...baseEntries[0], addedInSession: true }, // added by hand
+        { ...baseEntries[0], manualSwapFrom: ONE_LEG_EXT }, // swapped by hand
+        { ...baseEntries[0], gymSwapFrom: ONE_LEG_EXT }, // gymSwapFrom whose curSwaps[ONE_LEG_EXT] !== HACK
+        { ...baseEntries[0], sessionTarget: { id: 'st1' } }, // coach day target
+        { ...baseEntries[0], sets: [{ w: 140, r: 8, done: false, media: [VIDEO_REF] }] }, // form video on undone set
+        baseEntries[0], // index 9 locked via active timer in lockedIndices
+      ],
+    }
+
+    const res = reResolveWorkoutForGym(activeWarmupDone, st, g2, { lockedIndices: new Set([9]) })
+    expect(res.swaps).toEqual([{ index: 1, fromId: BB_CURL, toId: EZ_CURL }])
+    for (const lockedIdx of [0, 2, 3, 4, 5, 6, 7, 8, 9]) {
+      expect(res.active.entries[lockedIdx]).toBe(activeWarmupDone.entries[lockedIdx])
+    }
+    expect(res.active.entries[1].id).toBe(EZ_CURL)
+    expect(res.active.entries[1].gymSwapFrom).toBe(BB_CURL)
+  })
+
+  it('Gym B -> Main rebuilds swapped entry back to original slot and clears gymSwapFrom', () => {
+    const rLegs = {
+      id: 'r1', name: 'LEGS', prog: 'rpt',
+      ex: [{ id: HACK, sets: 3, repsMin: 6, reps: 8, weight: 140, sg: 'A' }],
+    }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT } }
+    const stAtB = baseState({ routines: [rLegs], equipProfiles: [g1, g2], activeEquipId: 'g2' })
+
+    const activeAtB = {
+      id: 'w-b', d: '2026-12-13', start: 5000, routineIds: ['r1'], gym: { id: 'g2', name: 'Gym B' },
+      entries: buildCombinedEntries(stAtB, ['r1']).entries.map(e => ({ ...e, note: 'Keep note', noProg: true })),
+    }
+    expect(activeAtB.entries[0].id).toBe(LEG_EXT)
+    expect(activeAtB.entries[0].gymSwapFrom).toBe(HACK)
+
+    const { active: atMain, swaps } = reResolveWorkoutForGym(activeAtB, stAtB, g1)
+    expect(swaps).toEqual([{ index: 0, fromId: LEG_EXT, toId: HACK }])
+    expect(atMain.gym).toEqual({ id: 'g1', name: 'Main' })
+    const e0 = atMain.entries[0]
+    expect(e0.id).toBe(HACK)
+    expect('gymSwapFrom' in e0).toBe(false)
+    expect(e0.note).toBe('Keep note')
+    expect(e0.noProg).toBe(true)
+    expect(e0.sg).toBe('A')
+  })
+
+  it('enforces collision guard against locked entries and between two eligible slots', () => {
+    const r = {
+      id: 'r1', name: 'MIX',
+      ex: [{ id: HACK, sets: 2, reps: 8, weight: 100 }, { id: BB_CURL, sets: 2, reps: 10, weight: 30 }],
+    }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { [HACK]: EZ_CURL, [BB_CURL]: EZ_CURL } }
+
+    // Case 1: locked entry already holds EZ_CURL in same routine -> neither HACK nor BB_CURL may swap onto EZ_CURL
+    const st1 = baseState({ routines: [r], equipProfiles: [g1, g2], activeEquipId: 'g1' })
+    const start1 = buildCombinedEntries(st1, ['r1']).entries
+    const activeWithLocked = {
+      id: 'w-col', d: '2026-12-13', start: 5000, routineIds: ['r1'], gym: { id: 'g1', name: 'Main' },
+      entries: [...start1, { id: EZ_CURL, rid: 'r1', addedInSession: true, sets: [{ w: 25, r: 10, done: false }] }],
+    }
+    const res1 = reResolveWorkoutForGym(activeWithLocked, st1, g2)
+    expect(res1.swaps).toEqual([])
+    expect(res1.active.entries[0]).toBe(activeWithLocked.entries[0])
+    expect(res1.active.entries[1]).toBe(activeWithLocked.entries[1])
+
+    // Case 2: two eligible slots target EZ_CURL -> first swaps, second stays untouched
+    const res2 = reResolveWorkoutForGym({
+      id: 'w-col2', d: '2026-12-13', start: 5000, routineIds: ['r1'], gym: { id: 'g1', name: 'Main' },
+      entries: start1,
+    }, st1, g2)
+    expect(res2.swaps).toEqual([{ index: 0, fromId: HACK, toId: EZ_CURL }])
+    expect(res2.active.entries[0].id).toBe(EZ_CURL)
+    expect(res2.active.entries[1].id).toBe(BB_CURL)
+  })
+
+  it('finishing after a mid-workout gym switch stamps the new gym and isolates gym-split lookups', () => {
+    const r = {
+      id: 'r1', name: 'LEGS', prog: 'rpt',
+      ex: [
+        { id: HACK, sets: 3, repsMin: 6, reps: 8, weight: 180, rptRir: [2, 1, 0], topMinRir: 2 },
+        { id: BB_CURL, sets: 2, repsMin: 8, reps: 12, weight: 40, prog: 'double' },
+      ],
+    }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT } }
+    const st = baseState({
+      routines: [r],
+      equipProfiles: [g1, g2],
+      activeEquipId: 'g1',
+      exGym: withExGym({}, BB_CURL, { split: true }),
+      workouts: [{
+        id: 'w-main-prev', d: '2026-12-01', start: 1000, end: 2000, routineIds: ['r1'], gym: g1,
+        entries: [{ id: BB_CURL, rid: 'r1', target: { id: BB_CURL, sets: 2, repsMin: 8, reps: 12, weight: 40 }, sets: [{ w: 40, r: 12, done: true }, { w: 40, r: 12, done: true }] }],
+      }],
+    })
+
+    // Start at Main, then switch mid-workout to Gym B
+    const active = {
+      id: 'w-switch-fin', d: '2026-12-13', start: 5000, routineIds: ['r1'], name: 'LEGS',
+      gym: { id: 'g1', name: 'Main' }, entries: buildCombinedEntries(st, ['r1']).entries,
+    }
+    switchGym(st, 'g2')
+    st.active = reResolveWorkoutForGym(active, st, g2).active
+    expect(st.active.gym).toEqual({ id: 'g2', name: 'Gym B' })
+    expect(st.active.entries[0].id).toBe(LEG_EXT)
+    expect(st.active.entries[0].gymSwapFrom).toBe(HACK)
+
+    // Log Gym B sets: 100 kg x 8 @ RPE 8 on LEG_EXT, 25 kg x 10 on split BB_CURL
+    st.active.entries[0].sets = [{ w: 100, r: 8, rpe: 8, done: true }, { w: 95, r: 8, rpe: 9, done: true }, { w: 90, r: 8, rpe: 10, done: true }]
+    st.active.entries[1].sets = [{ w: 25, r: 10, done: true }, { w: 25, r: 10, done: true }]
+
+    const saved = buildCompletedWorkout(st.active, { end: 9000 })
+    expect(saved.gym).toEqual({ id: 'g2', name: 'Gym B' })
+    expect(saved.entries[0].gymSwapFrom).toBe(HACK)
+    st.active = null
+    st.workouts.push(saved)
+
+    // Gym B lookups see 25 kg for BB_CURL and 105 kg next for LEG_EXT; Main lookup still sees 40 -> 42.5 kg!
+    expect(buildSessionEntries(st, r)[1].target.weight).toBe(25)
+    expect(buildSessionEntries(st, r)[0].target.weight).toBe(105)
+    expect(gymSplitView({ ...st, activeEquipId: 'g1' }, BB_CURL).workouts).toHaveLength(1)
+    expect(finishCompare(st, saved)[0].next).toMatchObject({ w: 105, r: 6, kind: 'up' })
+  })
+
+  it('preserves active workout gymSwapFrom across backup sanity check, JSON backup/restore, and unit conversion', () => {
+    const r = { id: 'r1', name: 'LEGS', prog: 'rpt', ex: [{ id: HACK, sets: 3, repsMin: 6, reps: 8, weight: 140 }] }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT } }
+    const st = baseState({
+      routines: [r],
+      equipProfiles: [g1, g2],
+      activeEquipId: 'g2',
+      active: {
+        id: 'w-act', d: '2026-12-13', start: 5000, routineIds: ['r1'], name: 'LEGS',
+        gym: { id: 'g2', name: 'Gym B' },
+        entries: [],
+      },
+    })
+    st.active.entries = buildCombinedEntries(st, ['r1']).entries
+    expect(st.active.entries[0].gymSwapFrom).toBe(HACK)
+
+    // Backup sanity check + JSON round-trip + unit conversion + back
+    const { state: sane } = dropBrokenRows(st)
+    const jsonRestored = Object.assign(structuredClone(baseState()), JSON.parse(JSON.stringify(sane)))
+    const inLb = convertStateUnit(jsonRestored, 'lb')
+    const backKg = { ...inLb, active: inUnitOf(inLb, 'kg').active, unit: 'kg', routines: st.routines }
+    expect(backKg.active.gym).toEqual({ id: 'g2', name: 'Gym B' })
+    expect(backKg.active.entries[0].gymSwapFrom).toBe(HACK)
+    expect(backKg.active.entries[0].id).toBe(LEG_EXT)
+
+    // Finish the restored workout -> leftoversOf returns null and finishCompare resolves next target
+    backKg.active.entries[0].sets[0] = { w: 100, r: 8, rpe: 8, done: true }
+    const finished = buildCompletedWorkout(backKg.active, { end: 8000 })
+    const after = { ...backKg, active: null, workouts: [finished] }
+    expect(leftoversOf(after, '2026-12-14')).toBeNull()
+    expect(finishCompare(after, finished)[0].next).toMatchObject({ w: 105, r: 6, kind: 'up' })
   })
 })

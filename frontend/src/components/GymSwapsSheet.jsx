@@ -12,7 +12,7 @@ import Icon from './Icon.jsx'
 
 const update = (...a) => useStore.getState().update(...a)
 
-function displayName(S, id) {
+export function displayName(S, id) {
   const ex = EXIDX[id] || (Array.isArray(S?.customEx) ? S.customEx.find(x => x && x.id === id) : null)
   return ex ? exerciseNameText(ex) : id
 }
