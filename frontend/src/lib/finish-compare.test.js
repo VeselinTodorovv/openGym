@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { finishCompare, trendOf, holdTrendOf } from './finish-compare.js'
 import { buildSessionEntries } from './session-start.js'
 import { buildCompletedWorkout } from './finish-workout.js'
+import { withExGym } from './gym-split.js'
 
 const set = (w, r, extra = {}) => ({ w, r, done: true, ...extra })
 const routine = { id: 'r1', name: 'A', prog: 'linear', ex: [{ id: 'bench', sets: 3, reps: 5, weight: 60, mode: 'reps' }] }
@@ -181,5 +182,51 @@ describe('gym-swapped entries on finishCompare', () => {
     // Removing the swap from Gym B safely hides `next` rather than throwing or pointing at 0743
     const stNoSwap = { ...stAfter, equipProfiles: [g1, { id: 'g2', name: 'Gym B' }] }
     expect(finishCompare(stNoSwap, completed)[0].next).toBeNull()
+  })
+
+  it('scopes Last time via gymSplitView for split exercises while leaving non-split exercises global', () => {
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B' }
+    const splitRoutine = {
+      id: 'r-split', name: 'Upper', prog: 'double',
+      ex: [
+        { id: 'bench', sets: 2, repsMin: 8, reps: 12, weight: 60 },
+        { id: '0031', sets: 2, repsMin: 8, reps: 12, weight: 30 },
+      ],
+    }
+    const wGymBOld = {
+      id: 'w-b1', d: '2026-11-20', start: 1000, end: 2000, gym: g2, routineIds: ['r-split'],
+      entries: [
+        { id: 'bench', rid: 'r-split', target: { id: 'bench', sets: 2, repsMin: 8, reps: 12, weight: 60 }, sets: [set(60, 8)] },
+        { id: '0031', rid: 'r-split', target: { id: '0031', sets: 2, repsMin: 8, reps: 12, weight: 30 }, sets: [set(30, 8)] },
+      ],
+    }
+    const wMainRecent = {
+      id: 'w-a1', d: '2026-11-25', start: 3000, end: 4000, gym: g1, routineIds: ['r-split'],
+      entries: [
+        { id: 'bench', rid: 'r-split', target: { id: 'bench', sets: 2, repsMin: 8, reps: 12, weight: 90 }, sets: [set(90, 8)] },
+        { id: '0031', rid: 'r-split', target: { id: '0031', sets: 2, repsMin: 8, reps: 12, weight: 40 }, sets: [set(40, 8)] },
+      ],
+    }
+    const wGymBNow = {
+      id: 'w-b2', d: '2026-12-01', start: 5000, end: 6000, gym: g2, routineIds: ['r-split'],
+      entries: [
+        { id: 'bench', rid: 'r-split', target: { id: 'bench', sets: 2, repsMin: 8, reps: 12, weight: 65 }, sets: [set(65, 8)] },
+        { id: '0031', rid: 'r-split', target: { id: '0031', sets: 2, repsMin: 8, reps: 12, weight: 35 }, sets: [set(35, 8)] },
+      ],
+    }
+
+    const st = {
+      unit: 'kg', routines: [splitRoutine], equipProfiles: [g1, g2], activeEquipId: 'g2', exWeights: {},
+      exGym: withExGym({}, 'bench', { split: true }),
+      workouts: [wGymBOld, wMainRecent, wGymBNow],
+    }
+    const rows = finishCompare(st, wGymBNow)
+    // bench is split: Last time reads Gym B (60 kg, trend +1), not Main (90 kg)
+    expect(rows[0].last).toEqual([{ w: 60, r: 8 }])
+    expect(rows[0].trend).toBe(1)
+    // 0031 is NOT split: Last time still reads most recent session across gyms (Main 40 kg, trend -1)
+    expect(rows[1].last).toEqual([{ w: 40, r: 8 }])
+    expect(rows[1].trend).toBe(-1)
   })
 })

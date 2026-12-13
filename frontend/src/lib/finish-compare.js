@@ -7,6 +7,7 @@ import { buildPlannedEntry } from './session-start.js'
 import { workoutAt, modeOf } from './history.js'
 import { setBandsOf } from './bands.js'
 import { gymView } from './gym-inventory.js'
+import { gymSplitView } from './gym-split.js'
 import { gymFor, resolveRoutineSlots } from './gym-swaps.js'
 
 const workSets = entry => (Array.isArray(entry?.sets) ? entry.sets : [])
@@ -63,8 +64,9 @@ export function finishCompare(st, w) {
     if (!today.length && !holds.length) continue
     seen.add(entry.id)
     let last = null, lastHolds = null
-    for (let i = workouts.length - 1; i >= 0 && ((today.length && !last) || (holds.length && !lastHolds)); i--) {
-      const prev = (workouts[i].entries || []).find(e => e?.id === entry.id)
+    const hist = gymSplitView(w.gym?.id != null ? { ...st, workouts, active: undefined, activeEquipId: w.gym.id } : { ...st, workouts, active: undefined }, entry.id).workouts
+    for (let i = hist.length - 1; i >= 0 && ((today.length && !last) || (holds.length && !lastHolds)); i--) {
+      const prev = (hist[i].entries || []).find(e => e?.id === entry.id)
       if (!prev) continue
       if (today.length && !last) { const sets = workSets(prev); if (sets.length) last = sets }
       if (holds.length && !lastHolds) { const sets = holdSets(prev); if (sets.length) lastHolds = sets }
