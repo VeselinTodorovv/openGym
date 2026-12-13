@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { gymSwapsOf, withGymSwap, withoutGymSwap, swapCollisionReason, resolveGymSlot, resolveRoutineSlots, reResolveWorkoutForGym } from './gym-swaps.js'
+import { gymSwapsOf, withGymSwap, withoutGymSwap, swapCollisionReason, resolveGymSlot, resolveRoutineSlots, reResolveWorkoutForGym, manualSwapCandidates, applySavedGymSwaps } from './gym-swaps.js'
 import { buildSessionEntries } from './session-start.js'
 import { buildCombinedEntries } from './session-merge.js'
 import { buildCompletedWorkout } from './finish-workout.js'
@@ -627,5 +627,121 @@ describe('reResolveWorkoutForGym: mid-workout gym switching', () => {
     const after = { ...backKg, active: null, workouts: [finished] }
     expect(leftoversOf(after, '2026-12-14')).toBeNull()
     expect(finishCompare(after, finished)[0].next).toMatchObject({ w: 105, r: 6, kind: 'up' })
+  })
+})
+
+describe('manualSwapCandidates & applySavedGymSwaps', () => {
+  it('filters out unlogged, colliding, backfill, edit, swap-back, freestyle, and ambiguous swaps while surfacing valid ones with previousToId', () => {
+    const r = {
+      id: 'r1', name: 'LEGS', prog: 'rpt',
+      ex: [
+        { id: HACK, sets: 2, reps: 8, weight: 140 },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+      ],
+    }
+    const r2 = {
+      id: 'r2', name: 'ALT', prog: 'rpt',
+      ex: [
+        { id: LEG_EXT, sets: 2, reps: 10, weight: 60 },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+      ],
+    }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT } }
+    const st = baseState({
+      routines: [r, r2],
+      equipProfiles: [{ id: 'g1', name: 'Main' }, g2],
+      activeEquipId: 'g2',
+    })
+    const activeBase = {
+      id: 'w-cand', d: '2026-12-13', start: 5000, routineIds: ['r1', 'r2'], gym: { id: 'g2', name: 'Gym B' },
+      entries: [
+        // Valid: replaces HACK (previously swapped to LEG_EXT) -> ONE_LEG_EXT, with done set
+        { id: ONE_LEG_EXT, rid: 'r1', manualSwapFrom: HACK, sets: [{ w: 50, r: 10, done: true }] },
+        // Valid new swap: BB_CURL -> EZ_CURL
+        { id: EZ_CURL, rid: 'r1', manualSwapFrom: BB_CURL, sets: [{ w: 25, r: 10, done: true }] },
+        // Skipped: unlogged
+        { id: EZ_CURL, rid: 'r1', manualSwapFrom: BB_CURL, sets: [{ w: 25, r: 10, done: false }] },
+        // Skipped: swapped back to same ID
+        { id: HACK, rid: 'r1', manualSwapFrom: HACK, sets: [{ w: 140, r: 8, done: true }] },
+        // Skipped: no rid (freestyle)
+        { id: EZ_CURL, manualSwapFrom: BB_CURL, sets: [{ w: 25, r: 10, done: true }] },
+        // Skipped: collision (LEG_EXT -> BB_CURL where BB_CURL is already in r2)
+        { id: BB_CURL, rid: 'r2', manualSwapFrom: LEG_EXT, sets: [{ w: 30, r: 10, done: true }] },
+      ],
+    }
+
+    expect(manualSwapCandidates(activeBase, st)).toEqual([
+      { fromId: HACK, toId: ONE_LEG_EXT, gymId: 'g2', gymName: 'Gym B', previousToId: LEG_EXT },
+      { fromId: BB_CURL, toId: EZ_CURL, gymId: 'g2', gymName: 'Gym B', previousToId: null },
+    ])
+
+    // Backfill, editing, missing gym, and single-gym profiles return []
+    expect(manualSwapCandidates({ ...activeBase, backfill: true }, st)).toEqual([])
+    expect(manualSwapCandidates({ ...activeBase, editingWorkoutId: 'w0' }, st)).toEqual([])
+    expect(manualSwapCandidates(activeBase, { ...st, equipProfiles: [], activeEquipId: null })).toEqual([])
+    expect(manualSwapCandidates(activeBase, { ...st, equipProfiles: [g2], activeEquipId: 'g2' })).toEqual([])
+
+    // Swapping back to an already-saved gym swap is a no-op and is skipped
+    const alreadySaved = {
+      ...activeBase,
+      entries: [
+        { id: LEG_EXT, rid: 'r1', manualSwapFrom: HACK, sets: [{ w: 60, r: 10, done: true }] },
+      ],
+    }
+    expect(manualSwapCandidates(alreadySaved, st)).toEqual([])
+
+    // Ambiguous same-source manual swaps to two different targets in one session are skipped
+    const ambiguous = {
+      ...activeBase,
+      entries: [
+        { id: ONE_LEG_EXT, rid: 'r1', manualSwapFrom: HACK, sets: [{ w: 50, r: 10, done: true }] },
+        { id: EZ_CURL, rid: 'r1', manualSwapFrom: HACK, sets: [{ w: 25, r: 10, done: true }] },
+      ],
+    }
+    expect(manualSwapCandidates(ambiguous, st)).toEqual([])
+  })
+
+  it('applySavedGymSwaps updates equipProfiles, stamps gymSwapFrom, enforces pairwise collision, and fixes leftovers + finishCompare', () => {
+    const r = {
+      id: 'r1', name: 'LEGS', prog: 'rpt',
+      ex: [
+        { id: HACK, sets: 3, repsMin: 6, reps: 8, weight: 140, rptRir: [2, 1, 0], topMinRir: 2 },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30, prog: 'double' },
+      ],
+    }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT } }
+    const saved = {
+      id: 'w-fin', d: '2026-12-13', start: 5000, end: 8000, routineIds: ['r1'], name: 'LEGS',
+      gym: { id: 'g2', name: 'Gym B' },
+      entries: [
+        { id: ONE_LEG_EXT, rid: 'r1', target: { id: ONE_LEG_EXT, mode: 'reps', sets: 3, repsMin: 6, reps: 8, weight: 100, rpt: { rirs: [2, 1, 0], repsMin: 6, reps: 8 } }, sets: [{ w: 100, r: 8, rpe: 8, done: true }] },
+        { id: EZ_CURL, rid: 'r1', target: { id: EZ_CURL, mode: 'reps', sets: 2, reps: 10, weight: 25 }, sets: [{ w: 25, r: 10, done: true }] },
+      ],
+    }
+    const st = baseState({
+      routines: [r],
+      equipProfiles: [g1, g2],
+      activeEquipId: 'g2',
+      workouts: [saved],
+    })
+
+    // Before saving swaps: HACK and BB_CURL appear as leftovers
+    expect(leftoversOf(st, '2026-12-14')?.ex).toEqual([{ rid: 'r1', id: HACK }, { rid: 'r1', id: BB_CURL }])
+
+    // Replace existing swap HACK->LEG_EXT with HACK->ONE_LEG_EXT, and verify pairwise collision skips second swap to ONE_LEG_EXT
+    const applied = applySavedGymSwaps(st, 'w-fin', [
+      { gymId: 'g2', fromId: HACK, toId: ONE_LEG_EXT },
+      { gymId: 'g2', fromId: BB_CURL, toId: ONE_LEG_EXT }, // collides with HACK->ONE_LEG_EXT in r1
+      { gymId: 'g2', fromId: BB_CURL, toId: EZ_CURL },
+    ])
+    expect(applied).toBe(2)
+    expect(st.equipProfiles[1].swaps).toEqual({ [HACK]: ONE_LEG_EXT, [BB_CURL]: EZ_CURL })
+    expect(saved.entries[0].gymSwapFrom).toBe(HACK)
+    expect(saved.entries[1].gymSwapFrom).toBe(BB_CURL)
+
+    // After saving: no leftovers and finishCompare predicts next session for replaced swap ONE_LEG_EXT
+    expect(leftoversOf(st, '2026-12-14')).toBeNull()
+    expect(finishCompare(st, saved)[0].next).toMatchObject({ w: 105, r: 6, kind: 'up' })
   })
 })

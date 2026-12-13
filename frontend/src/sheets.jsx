@@ -120,6 +120,8 @@ import { workoutFit, fitFileName } from './lib/fit-export.js'
 import { joinSessionNoProg } from './lib/session-noprog.js'
 import { buildCombinedEntries, deriveSessionName } from './lib/session-merge.js'
 import { leadEntries } from './lib/leftovers.js'
+import { gymFor, gymSwapsOf, manualSwapCandidates } from './lib/gym-swaps.js'
+import SaveGymSwapsSheet from './components/SaveGymSwapsSheet.jsx'
 import { workoutsOn, backfillStart, backfillEnd, completeBackfill, historyAsOf, sessionHistory } from './lib/backfill.js'
 import { moveWorkout, sameWorkout, startTimeOf, durationMinOf, setWorkoutDuration, rebuildPrHistory, MAX_DURATION_MIN, endsInFuture } from './lib/workout-date.js'
 import { editCompletedSession, editLeftEmpty, editedRecord, editChangesNothing } from './lib/session-edit.js'
@@ -2292,10 +2294,15 @@ function commitActiveSwap(index, ex, cfg) {
   const slotRoutine = current.rid ? st.routines.find(r => r.id === current.rid) : null
   // Same rows the add flow builds (buildSessionEntry).
   const built = buildSessionEntry(st, ex.id, cfg, slotRoutine, current)
+  const origFrom = current.rid ? (current.manualSwapFrom || current.gymSwapFrom || current.id) : null
+  const savedGymSwap = origFrom && gymSwapsOf(gymFor(st, st.active?.gym?.id))[origFrom] === ex.id ? origFrom : null
+  const manualFrom = origFrom && !savedGymSwap && ex.id !== origFrom ? origFrom : null
   const replacement = {
     id: ex.id,
     ...built,
     ...(current.rid ? { rid: current.rid } : {}),
+    ...(savedGymSwap ? { gymSwapFrom: savedGymSwap } : {}),
+    ...(manualFrom ? { manualSwapFrom: manualFrom } : {}),
     // A slot kept out of progression stays out once swapped. Replaced in place the entry keeps
     // it anyway; inserted beside logged sets, the replacement would otherwise count as a
     // regular session of the new exercise. Only a deload or rehab slot is built without a
@@ -2309,7 +2316,15 @@ function commitActiveSwap(index, ex, cfg) {
     // occurrence can be replaced or a new entry shifts those indexes.
     ui().stopWork()
     let swapped = null
-    update(state => { swapped = swapActiveExercise(state.active, index, replacement, options) }, true)
+    update(state => {
+      swapped = swapActiveExercise(state.active, index, replacement, options)
+      const placed = swapped && state.active?.entries?.[swapped.index]
+      if (placed) {
+        if (savedGymSwap) placed.gymSwapFrom = savedGymSwap
+        else delete placed.gymSwapFrom
+        if (!manualFrom) delete placed.manualSwapFrom
+      }
+    }, true)
     // The rest keeps running through a swap (Discord, tharun_01: the countdown and Skip went
     // away until the next set). Only its pointer follows the entries: an insert shifts the
     // ones after it, and a rest whose own set was just replaced in place no longer has that row.
@@ -4966,6 +4981,7 @@ function doFinishWorkout({ end: endAt, auto, kcal } = {}) {
   if (Number(kcal) > 0) w.kcal = Math.round(Number(kcal))
   // Read before the session is gone: the summary offers these to their routines (#592).
   const additions = past ? [] : routineAdditions(A, st.routines)
+  const swapCandidates = !past && !auto ? manualSwapCandidates(A, st) : []
   let shown = w
   update(s => {
     if (past) {
@@ -5005,7 +5021,15 @@ function doFinishWorkout({ end: endAt, auto, kcal } = {}) {
   // The workout is saved: a sheet still open about it (the watch's Finish lands while "That's the
   // whole workout!" shows) would ask to finish it again once the summary closes.
   useUI.getState().closeAll()
-  ui().openSheet(close => <FinishSummary w={shown} prs={prs} e1prs={e1prs} additions={additions} close={close} />, { kind: 'center', locked: true, wide: true })
+  const openSummary = () => {
+    const liveW = S().workouts.find(x => x.id === shown.id) || shown
+    ui().openSheet(close => <FinishSummary w={liveW} prs={prs} e1prs={e1prs} additions={additions} close={close} />, { kind: 'center', locked: true, wide: true })
+  }
+  if (swapCandidates.length) {
+    ui().openSheet(close => <SaveGymSwapsSheet candidates={swapCandidates} workoutId={shown.id} onContinue={openSummary} close={close} />, { kind: 'center', locked: true })
+  } else {
+    openSummary()
+  }
 }
 
 /**

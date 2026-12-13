@@ -319,3 +319,80 @@ export function reResolveWorkoutForGym(active, st, newGym, { lockedIndices } = {
   }
   return { active: nextActive, swaps }
 }
+
+/**
+ * Pure helper returning valid, non-colliding manual swaps from this session
+ * (`entry.manualSwapFrom` with at least one completed set) that can be saved to the workout's gym.
+ */
+export function manualSwapCandidates(active, st) {
+  if (!active || !Array.isArray(active.entries) || active.backfill || active.editingWorkoutId) return []
+  if (gymsOf(st).length <= 1) return []
+  const gym = gymFor(st, active.gym?.id)
+  if (!gym || gym.id == null) return []
+
+  const existing = gymSwapsOf(gym)
+  const gName = gymLabel(gym)
+  const targetsByFrom = new Map()
+  const orderedFrom = []
+
+  for (const e of active.entries) {
+    if (!e || !e.rid || typeof e.manualSwapFrom !== 'string' || !e.manualSwapFrom) continue
+    if (!e.id || e.id === e.manualSwapFrom) continue
+    const sets = Array.isArray(e.sets) ? e.sets : []
+    if (!sets.some(hasCompletedWork)) continue
+    let targets = targetsByFrom.get(e.manualSwapFrom)
+    if (!targets) {
+      targets = new Set()
+      targetsByFrom.set(e.manualSwapFrom, targets)
+      orderedFrom.push(e.manualSwapFrom)
+    }
+    targets.add(e.id)
+  }
+
+  const out = []
+  for (const fromId of orderedFrom) {
+    const targets = targetsByFrom.get(fromId)
+    if (targets.size !== 1) continue
+    const [toId] = targets
+    if (existing[fromId] === toId) continue
+    if (swapCollisionReason(st, gym.id, fromId, toId) !== null) continue
+    out.push({
+      fromId,
+      toId,
+      gymId: gym.id,
+      gymName: gName,
+      previousToId: existing[fromId] || null,
+    })
+  }
+  return out
+}
+
+/**
+ * Applies accepted manual swaps onto `st.equipProfiles[gym].swaps` via `withGymSwap`
+ * and stamps `gymSwapFrom` on matching entries of the saved workout `workoutId`.
+ * Re-validates each swap against the live draft to prevent pairwise collisions.
+ */
+export function applySavedGymSwaps(st, workoutId, accepted) {
+  if (!st || !Array.isArray(accepted) || !accepted.length) return 0
+  const workouts = Array.isArray(st.workouts) ? st.workouts : []
+  const w = workouts.find(x => x && x.id === workoutId) || null
+  const routines = Array.isArray(st.routines) ? st.routines : []
+  let applied = 0
+
+  for (const item of accepted) {
+    if (!item || item.gymId == null || !item.fromId || !item.toId) continue
+    if (swapCollisionReason(st, item.gymId, item.fromId, item.toId) !== null) continue
+    st.equipProfiles = withGymSwap(st, item.gymId, item.fromId, item.toId)
+    if (w && Array.isArray(w.entries)) {
+      for (const en of w.entries) {
+        if (!en || en.id !== item.toId || !en.rid) continue
+        const r = routines.find(x => x && x.id === en.rid)
+        if (r && Array.isArray(r.ex) && r.ex.some(c => c?.id === item.fromId)) {
+          en.gymSwapFrom = item.fromId
+        }
+      }
+    }
+    applied++
+  }
+  return applied
+}

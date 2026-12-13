@@ -2,36 +2,16 @@
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
-import { EXIDX } from '../lib/exercises.js'
-import { exerciseNameText } from '../lib/format.js'
 import { activeGym, gymLabel, gymsOf } from '../lib/gym-inventory.js'
 import { gymSwapsOf, swapCollisionReason, withGymSwap, withoutGymSwap } from '../lib/gym-swaps.js'
 import { exercisePicker } from '../sheets.jsx'
+import { displayName, formatSwapCollision } from './SaveGymSwapsSheet.jsx'
 import { Button } from './ui.jsx'
 import Icon from './Icon.jsx'
 
 const update = (...a) => useStore.getState().update(...a)
 
-export function displayName(S, id) {
-  const ex = EXIDX[id] || (Array.isArray(S?.customEx) ? S.customEx.find(x => x && x.id === id) : null)
-  return ex ? exerciseNameText(ex) : id
-}
-
-export function formatSwapCollision(S, blocked, toId) {
-  if (!blocked) return ''
-  switch (blocked.kind) {
-    case 'same':
-      return t('Pick a different exercise.')
-    case 'mode':
-      return t('Cardio and strength exercises cannot be swapped.')
-    case 'in-routine':
-      return t('{0} is already in {1}.', displayName(S, toId), blocked.routineName)
-    case 'swap-collision':
-      return t('{0} is already swapped into {1} from {2}.', displayName(S, toId), blocked.routineName, displayName(S, blocked.otherFromId))
-    default:
-      return t('Exercise not found.')
-  }
-}
+export { displayName, formatSwapCollision }
 
 export function GymSwapsSheet({ gymId, close }) {
   const S = useStore(s => s.S)
