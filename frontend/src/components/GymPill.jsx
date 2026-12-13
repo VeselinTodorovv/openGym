@@ -1,7 +1,7 @@
 // Compact active-gym switcher pill for Home and StartChooser (shown only when 2+ gyms exist).
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
-import { t, tn } from '../lib/i18n.js'
+import { t } from '../lib/i18n.js'
 import { activeGym, gymLabel, gymsOf, reRoundOpenSets, switchGym } from '../lib/gym-inventory.js'
 import { gymSwapsOf } from '../lib/gym-swaps.js'
 import { menuSheet } from '../sheets.jsx'
@@ -45,9 +45,11 @@ export default function GymPill() {
           icon: 'swap',
           chevron: true,
           label: t('Gym swaps'),
-          sub: swapCount
-            ? tn('{0} swap at {1}', '{0} swaps at {1}', swapCount, label)
-            : t('Swap exercises automatically at {0}', label),
+          sub: swapCount === 1
+            ? t('1 swap at {0}', label)
+            : swapCount > 1
+              ? t('{0} swaps at {1}', swapCount, label)
+              : t('Swap exercises automatically at {0}', label),
           onClick: () => openGymSwapsSheet(gym.id),
         }],
       },

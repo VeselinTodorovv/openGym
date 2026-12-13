@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { leftoversOf, leftoversBefore, leadEntries, LEFTOVER_DAYS } from './leftovers.js'
+import { buildCombinedEntries } from './session-merge.js'
+import { buildCompletedWorkout } from './finish-workout.js'
 
 const TODAY = '2026-11-06'
 const base = (over = {}) => ({
@@ -42,5 +44,99 @@ describe('leftovers', () => {
     const es = leadEntries(S, leftoversOf(S, TODAY))
     expect(es.map(e => [e.id, e.rid, e.sets.length])).toEqual([['0032', 'legs', 3], ['0585', 'legs', 2], ['0001', 'core', 2]])
     expect(leadEntries(S, null)).toEqual([])
+  })
+
+  it('gym-swapped workout: leaves no leftover when all slots are finished via buildCompletedWorkout', () => {
+    // Routine has 3 exercises including '0743' (sled hack squat), swapped to '1873' at Gym B
+    const routine = {
+      id: 'legs', name: 'LEGS',
+      ex: [
+        { id: '0743', sets: 3, reps: 8, weight: 140 },
+        { id: '0032', sets: 3, reps: 8, weight: 60 },
+        { id: '0585', sets: 2, reps: 12, weight: 40 },
+      ],
+    }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { '0743': '1873' } }
+    const st = { unit: 'kg', routines: [routine], workouts: [], equipProfiles: [g1, g2], activeEquipId: 'g2' }
+
+    const built = buildCombinedEntries(st, ['legs'])
+    expect(built.entries.map(e => e.id)).toEqual(['1873', '0032', '0585'])
+    expect(built.entries[0].gymSwapFrom).toBe('0743')
+
+    // Complete all 3 exercises and persist via buildCompletedWorkout
+    const activeEntries = built.entries.map(e => ({
+      ...e,
+      sets: e.sets.map(s => ({ ...s, w: s.w || 80, done: true })),
+    }))
+    const completed = buildCompletedWorkout({
+      id: 'w-gym-b', d: '2026-11-05', start: 100, routineIds: ['legs'], name: 'LEGS',
+      gym: { id: 'g2', name: 'Gym B' }, entries: activeEntries,
+    }, { end: 200 })
+    expect(completed.entries[0].gymSwapFrom).toBe('0743')
+
+    const after = { ...st, workouts: [completed] }
+    expect(leftoversOf(after, TODAY)).toBeNull()
+    expect(leftoversBefore(after, TODAY, ['core'])).toBeNull()
+  })
+
+  it('gym-swapped workout: genuinely skipped exercise still shows up, and leadEntries resolves a skipped swapped slot for the active gym', () => {
+    const routine = {
+      id: 'legs', name: 'LEGS',
+      ex: [
+        { id: '0743', sets: 3, reps: 8, weight: 140 },
+        { id: '0032', sets: 3, reps: 8, weight: 60 },
+        { id: '0585', sets: 2, reps: 12, weight: 40 },
+      ],
+    }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { '0743': '1873' } }
+
+    // Case 1: Swapped '0743' (-> '1873') was done, but '0585' was genuinely skipped
+    const stSkipOther = {
+      unit: 'kg', routines: [routine], equipProfiles: [g1, g2], activeEquipId: 'g2',
+      workouts: [{
+        id: 'w-part', d: '2026-11-05', start: 100, routineIds: ['legs'], gym: { id: 'g2', name: 'Gym B' },
+        entries: [
+          { id: '1873', rid: 'legs', gymSwapFrom: '0743', sets: [{ done: true, w: 80, r: 8 }] },
+          { id: '0032', rid: 'legs', sets: [{ done: true, w: 60, r: 8 }] },
+        ],
+      }],
+    }
+    const leftOther = leftoversOf(stSkipOther, TODAY)
+    expect(leftOther).toEqual({
+      key: 'w-part', d: '2026-11-05',
+      routines: [{ id: 'legs', name: 'LEGS' }],
+      ex: [{ rid: 'legs', id: '0585' }],
+    })
+    expect(leadEntries(stSkipOther, leftOther).map(e => [e.id, e.rid])).toEqual([['0585', 'legs']])
+
+    // Case 2: Swapped slot '0743' itself was genuinely skipped; leadEntries loads '1873' at Gym B and '0743' at Main
+    const stSkipSwapped = {
+      ...stSkipOther,
+      workouts: [{
+        id: 'w-skip-swap', d: '2026-11-05', start: 100, routineIds: ['legs'], gym: { id: 'g2', name: 'Gym B' },
+        entries: [
+          { id: '0032', rid: 'legs', sets: [{ done: true, w: 60, r: 8 }] },
+          { id: '0585', rid: 'legs', sets: [{ done: true, w: 40, r: 12 }] },
+        ],
+      }],
+    }
+    const leftSwapped = leftoversOf(stSkipSwapped, TODAY)
+    expect(leftSwapped.ex).toEqual([{ rid: 'legs', id: '0743' }])
+
+    // At Gym B: "Start with the 1 exercise you didn't get to" loads the Gym B substitute ('1873')
+    const leadAtGymB = leadEntries(stSkipSwapped, leftSwapped)
+    expect(leadAtGymB).toHaveLength(1)
+    expect(leadAtGymB[0].id).toBe('1873')
+    expect(leadAtGymB[0].gymSwapFrom).toBe('0743')
+    expect(leadAtGymB[0].rid).toBe('legs')
+
+    // Back at Main (no swap): loads original '0743'
+    const leadAtMain = leadEntries({ ...stSkipSwapped, activeEquipId: 'g1' }, leftSwapped)
+    expect(leadAtMain).toHaveLength(1)
+    expect(leadAtMain[0].id).toBe('0743')
+    expect(leadAtMain[0].gymSwapFrom).toBeUndefined()
+    expect(leadAtMain[0].rid).toBe('legs')
   })
 })

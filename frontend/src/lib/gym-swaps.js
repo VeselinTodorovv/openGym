@@ -183,7 +183,7 @@ export function gymFor(st, gymId = null) {
  * Returns `Array<{ cfg, swappedFrom }>` aligned with `routine.ex`.
  */
 export function resolveRoutineSlots(st, routine, gym = gymFor(st)) {
-  const slots = Array.isArray(routine?.ex) ? routine.ex : []
+  const slots = routine ? routine.ex : []
   const swaps = gymSwapsOf(gym)
   if (!gym || !Object.keys(swaps).length) {
     return slots.map(cfg => ({ cfg, swappedFrom: null }))
