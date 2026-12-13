@@ -1161,10 +1161,9 @@ describe('Phase 1: Weighted calisthenics system-mass RPT & 0 kg belt continuity'
     expect(rDyn.open().plan.why[0]).toMatch(/Bodyweight/)
   })
 
-  it('preserves pre-Phase-1 deload-week behavior for gym-split lifts on other progressions while holding 0 kg on eligible rpt calisthenics', () => {
+  it('scopes deload-week weight via gymSplitView for gym-split lifts on other progressions while holding 0 kg on eligible rpt calisthenics', () => {
     // Non-calisthenics gym-split lift on `double` progression: Gym B logged 30 kg earlier, Gym A logged 50 kg most recently.
-    // While active at Gym B during a deload week, regular nextPrescription uses Gym B (30 kg),
-    // while deload-week `cycle` preserves the untouched pre-Phase-1 `sessionsFor(st, ...)` read (50 kg).
+    // While active at Gym B during a deload week, both regular nextPrescription and deload-week `cycle` use Gym B (30 kg).
     const rowCfg = { id: CABLE_ROW, sets: 4, reps: 12, repsMin: 8, weight: 40, inc: 2.5, prog: 'double' }
     const rowRoutine = { id: 'r-split', name: 'Pull Split', ex: [rowCfg] }
     const gymA = { id: 'gym-a', name: 'Gym A' }
@@ -1200,8 +1199,8 @@ describe('Phase 1: Weighted calisthenics system-mass RPT & 0 kg belt continuity'
     }
     expect(nextPrescription(splitState, rowCfg, rowRoutine)).toMatchObject({ policy: 'double', weight: 30 })
     const deloadEntry = buildPlannedEntry(splitState, rowCfg, rowRoutine)
-    expect(deloadEntry.plan).toMatchObject({ policy: 'double', kind: 'deloadweek', weight: 50, sets: 2 })
-    expect(work(deloadEntry.sets).map(s => s.w)).toEqual([50, 50])
+    expect(deloadEntry.plan).toMatchObject({ policy: 'double', kind: 'deloadweek', weight: 30, sets: 2 })
+    expect(work(deloadEntry.sets).map(s => s.w)).toEqual([30, 30])
 
     // Eligible calisthenics `rpt` lift at 0 kg keeps 0 kg during a deload week
     const pullCfg = { id: WEIGHTED_PULLUP, sets: 4, reps: 10, repsMin: 6, weight: 10, inc: 2.5, prog: 'rpt' }

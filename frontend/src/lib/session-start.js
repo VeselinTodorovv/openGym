@@ -136,7 +136,7 @@ function planEntry(stored, cfg, routine, { noProg = false } = {}) {
   if (cycle) {
     const lastW = rptCalisthenics
       ? priorRptSessions.at(-1)?.weight
-      : sessionsFor(st, cfg.id, cfg, routine?.id).filter(x => x.mode === 'reps').at(-1)?.weight
+      : sessionsFor(gymSplitView(st, cfg.id), cfg.id, cfg, routine?.id).filter(x => x.mode === 'reps').at(-1)?.weight
     const n = deloadSets(cfg.sets)
     const deloadW = (lastW > 0 || (zeroBelt && lastW === 0)) ? lastW : plan.weight != null && plan.kind !== 'up' ? plan.weight : cfg.weight > 0 ? cfg.weight : undefined
     plan = {
