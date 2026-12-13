@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { finishCompare, trendOf, holdTrendOf } from './finish-compare.js'
+import { buildSessionEntries } from './session-start.js'
+import { buildCompletedWorkout } from './finish-workout.js'
 
 const set = (w, r, extra = {}) => ({ w, r, done: true, ...extra })
 const routine = { id: 'r1', name: 'A', prog: 'linear', ex: [{ id: 'bench', sets: 3, reps: 5, weight: 60, mode: 'reps' }] }
@@ -134,5 +136,50 @@ describe('timed holds on the finish summary', () => {
     const now = workout('w1', '2026-10-03', [set(60, 5)])
     const [row] = finishCompare({ unit: 'kg', routines: [routine], workouts: [now], exWeights: {} }, now)
     expect(Object.keys(row).sort()).toEqual(['id', 'last', 'next', 'today', 'trend'])
+  })
+})
+
+describe('gym-swapped entries on finishCompare', () => {
+  it('preserves gymSwapFrom at finish and matches the next session built for the substituted exercise', () => {
+    const r = {
+      id: 'r-legs',
+      name: 'LEGS',
+      prog: 'rpt',
+      ex: [{ id: '0743', sets: 3, repsMin: 6, reps: 8, weight: 180, inc: 10, rptRir: [2, 1, 0], topMinRir: 2 }],
+    }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { '0743': '1873' } }
+    const st0 = { unit: 'kg', routines: [r], workouts: [], equipProfiles: [g1, g2], activeEquipId: 'g2', exWeights: {} }
+
+    const entries = buildSessionEntries(st0, r).map(e => ({ ...e, rid: r.id }))
+    expect(entries[0].id).toBe('1873')
+    expect(entries[0].gymSwapFrom).toBe('0743')
+
+    // Log first calibration session hitting top of range (100 kg x 8 @ RPE 8 -> 105 kg x 6 using target 1873's 5 kg default step)
+    entries[0].sets[0] = { w: 100, r: 8, rpe: 8, done: true }
+    entries[0].sets[1] = { w: 95, r: 7, rpe: 9, done: true }
+    entries[0].sets[2] = { w: 90, r: 7, rpe: 10, done: true }
+
+    const completed = buildCompletedWorkout({
+      id: 'w-swap-1', d: '2026-12-01', start: 1000, routineIds: [r.id], routineId: r.id, name: r.name,
+      gym: { id: 'g2', name: 'Gym B' }, entries,
+    }, { end: 2000 })
+    expect(completed.entries[0].gymSwapFrom).toBe('0743')
+
+    const stAfter = { ...st0, workouts: [completed] }
+    const [row] = finishCompare(stAfter, completed)
+    const nextBuilt = buildSessionEntries(stAfter, r)[0]
+
+    expect(row.id).toBe('1873')
+    expect(row.next).toMatchObject({
+      w: nextBuilt.target.weight,
+      r: nextBuilt.target.reps,
+      sets: nextBuilt.target.sets,
+      kind: 'up',
+    })
+
+    // Removing the swap from Gym B safely hides `next` rather than throwing or pointing at 0743
+    const stNoSwap = { ...stAfter, equipProfiles: [g1, { id: 'g2', name: 'Gym B' }] }
+    expect(finishCompare(stNoSwap, completed)[0].next).toBeNull()
   })
 })

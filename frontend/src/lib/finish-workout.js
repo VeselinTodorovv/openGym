@@ -137,6 +137,9 @@ export function buildCompletedWorkout(active, { end = Date.now(), prs = [], snap
       // The superset the exercise was done in, so the history can show the pairing. Without it
       // the workout forgot at finish what it had been all session.
       ...(entry.sg ? { sg: entry.sg } : {}),
+      // The routine slot exercise replaced by a gym-level swap (lib/gym-swaps.js), so finishCompare
+      // can look up the next session for the substituted lift.
+      ...(entry.gymSwapFrom ? { gymSwapFrom: entry.gymSwapFrom } : {}),
     }
     // Which machine brand it was done on, for an exercise kept per gym (#988): what tells the
     // next session at another gym with the same brand that these numbers are its numbers too.

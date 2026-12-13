@@ -667,4 +667,39 @@ describe('previewNextRptSession — parity with real finishWorkoutNow + buildSes
     const bypassed = expectRealFinishParity(0)
     expect(bypassed).toMatchObject({ weight: 12.5, reps: 6, kind: 'up' })
   })
+
+  it('matches real finish+start on a gym-swapped rpt entry and hides if the swap is removed', () => {
+    const rLegs = {
+      id: 'r-legs',
+      name: 'LEGS',
+      prog: 'rpt',
+      ex: [{ id: '0743', sets: 3, repsMin: 6, reps: 8, weight: 180, inc: 10, rptRir: [2, 1, 0], topMinRir: 2 }],
+    }
+    installState({
+      equipProfiles: [
+        { id: 'g1', name: 'Main', equipment: [] },
+        { id: 'g2', name: 'Gym B', equipment: [], swaps: { '0743': '1873' } },
+      ],
+      activeEquipId: 'g2',
+      routines: [rLegs],
+    })
+    beginWorkout(['r-legs'], null)
+    expect(S().active.entries[0].id).toBe('1873')
+    expect(S().active.entries[0].gymSwapFrom).toBe('0743')
+
+    // Complete Set 1 at 100 kg x 8 @ RPE 8 (hits top of 6-8 range -> 105 kg x 6 using target 1873's 5 kg default step)
+    useStore.getState().update(s => {
+      s.active.entries[0].sets[0] = { w: 100, r: 8, rpe: 8, done: true }
+    })
+    const preview = expectRealFinishParity(0)
+    expect(preview).toMatchObject({ entryId: '1873', weight: 105, reps: 6, kind: 'up' })
+
+    // If the swap is removed from the gym profile mid-session, preview cleanly hides
+    beginWorkout(['r-legs'], null)
+    useStore.getState().update(s => {
+      s.active.entries[0].sets[0] = { w: 105, r: 8, rpe: 8, done: true }
+      delete s.equipProfiles[1].swaps
+    })
+    expect(previewNextRptSession(S(), 0)).toBeNull()
+  })
 })
