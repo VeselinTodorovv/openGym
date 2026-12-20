@@ -237,14 +237,14 @@ function gymViewForSwitch(st, newGym, active) {
  * entries stay untouched. Rebuilds only entries whose resolved ID changes, in place, preserving
  * entry metadata via `{ ...e, ... }` semantics while updating `gymSwapFrom` and `active.gym`.
  */
-export function reResolveWorkoutForGym(active, st, newGym, { lockedIndices } = {}) {
+export function reResolveWorkoutForGym(active, st, newGym, { lockedIndices, prevGymId } = {}) {
   if (!active || !Array.isArray(active.entries) || !newGym || newGym.id == null) {
     return { active, swaps: [] }
   }
 
   const entries = active.entries
   const routines = Array.isArray(st?.routines) ? st.routines : []
-  const curGym = gymFor(st, active.gym?.id)
+  const curGym = gymFor(st, prevGymId != null ? prevGymId : active.gym?.id)
   const curSwaps = gymSwapsOf(curGym)
   const gymSt = gymViewForSwitch(st, newGym, active)
 

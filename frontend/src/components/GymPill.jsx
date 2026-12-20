@@ -38,7 +38,8 @@ export function askSwitchActiveGym(g, currentGym = activeGym(useStore.getState()
   if (!g || g.id === currentGym?.id) return
   const st = useStore.getState().S
   const live = st?.active && !st.active.editingWorkoutId && !st.active.backfill
-  const { swaps } = live ? reResolveWorkoutForGym(st.active, st, g, { lockedIndices: lockedHoldIndices() }) : { swaps: [] }
+  const prevGymId = live ? (st.active.gym?.id ?? activeGym(st)?.id) : null
+  const { swaps } = live ? reResolveWorkoutForGym(st.active, st, g, { lockedIndices: lockedHoldIndices(), prevGymId }) : { swaps: [] }
   confirmSheet({
     title: t('Switch to {0}?', gymLabel(g)),
     message: gymSwitchMessage(swaps, st),
@@ -46,9 +47,12 @@ export function askSwitchActiveGym(g, currentGym = activeGym(useStore.getState()
     onConfirm: () => {
       const locked = lockedHoldIndices()
       useStore.getState().update(s => {
+        const liveBefore = s.active && !s.active.editingWorkoutId && !s.active.backfill
+        const fromGymId = liveBefore ? (s.active.gym?.id ?? activeGym(s)?.id) : null
+        const nextGym = gymsOf(s).find(p => p.id === g.id) || g
         if (switchGym(s, g.id)) {
           if (s.active && !s.active.editingWorkoutId && !s.active.backfill) {
-            s.active = reResolveWorkoutForGym(s.active, s, g, { lockedIndices: locked }).active
+            s.active = reResolveWorkoutForGym(s.active, s, nextGym, { lockedIndices: locked, prevGymId: fromGymId }).active
           }
           reRoundOpenSets(s)
         }

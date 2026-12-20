@@ -836,4 +836,46 @@ describe('manualSwapCandidates & applySavedGymSwaps', () => {
     }
     expect(routineOffers(active, [r])).toEqual([])
   })
+
+  it('uses explicit prevGymId when active.gym already points to the target gym after switchGym', () => {
+    const r = {
+      id: 'r1', name: 'LEGS', prog: 'off',
+      ex: [
+        { id: HACK, sets: 2, reps: 8, weight: 100 },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+      ],
+    }
+    const g1 = { id: 'g1', name: 'Athletic Studentski' }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT, [BB_CURL]: EZ_CURL } }
+    const st = baseState({ routines: [r], equipProfiles: [g1, g2], activeEquipId: 'g1', invGym: 'g1' })
+    const activeAfterSwitch = {
+      id: 'w-prev', d: '2026-12-20', start: 1000, routineIds: ['r1'], routineId: 'r1', name: 'LEGS',
+      gym: { id: 'g1', name: 'Athletic Studentski' },
+      entries: [
+        {
+          id: LEG_EXT, rid: 'r1', gymSwapFrom: HACK,
+          target: { id: LEG_EXT, sets: 2, reps: 8, weight: 0, prog: 'off' },
+          plan: { policy: 'off', kind: 'off' },
+          sets: [{ w: 0, r: 8, done: false }, { w: 0, r: 8, done: false }],
+        },
+        {
+          id: ONE_LEG_EXT, rid: 'r1', gymSwapFrom: BB_CURL, // does not match Gym B's EZ_CURL swap -> stays locked
+          target: { id: ONE_LEG_EXT, sets: 2, reps: 10, weight: 0, prog: 'off' },
+          plan: { policy: 'off', kind: 'off' },
+          sets: [{ w: 0, r: 10, done: false }, { w: 0, r: 10, done: false }],
+        },
+      ],
+    }
+
+    // Without prevGymId, active.gym is already g1 (no swaps), so both entries stay falsely locked
+    expect(reResolveWorkoutForGym(activeAfterSwitch, st, g1).swaps).toEqual([])
+
+    // With prevGymId: 'g2', slot 0 matches Gym B's swap map and reverts; slot 1 still mismatches and stays locked
+    const res = reResolveWorkoutForGym(activeAfterSwitch, st, g1, { prevGymId: 'g2' })
+    expect(res.swaps).toEqual([{ index: 0, fromId: LEG_EXT, toId: HACK }])
+    expect(res.active.entries[0].id).toBe(HACK)
+    expect(res.active.entries[0].gymSwapFrom).toBeUndefined()
+    expect(res.active.entries[1].id).toBe(ONE_LEG_EXT)
+    expect(res.active.entries[1].gymSwapFrom).toBe(BB_CURL)
+  })
 })
