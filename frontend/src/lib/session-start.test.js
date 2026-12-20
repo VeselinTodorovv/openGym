@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { buildSessionEntries, plannedConfigOf, builtOutOfProgression } from './session-start.js'
 import { readSession } from './progression.js'
 import { isWarmupRow } from './workout-model.js'
+import { withExGym } from './gym-split.js'
+import { weekKey } from './format.js'
 
 // The session builder used by the live start and by "log a past workout".
 describe('buildSessionEntries', () => {
@@ -219,5 +221,41 @@ describe('builtOutOfProgression', () => {
     expect(builtOutOfProgression({ noProg: true }, null)).toBe(false)
     expect(builtOutOfProgression({ rid: 'd' }, deload)).toBe(false)
     expect(builtOutOfProgression(null, deload)).toBe(false)
+  })
+})
+
+describe('deload week with gymSplitView', () => {
+  it('reads deload weight from the active gym instead of leaking another gym\'s weight', () => {
+    const day = '2026-12-07'
+    const cfg = { id: '0025', sets: 4, reps: 8, weight: 60, prog: 'linear' }
+    const routine = { id: 'r1', name: 'Push', prog: 'linear', ex: [cfg] }
+    const state = {
+      unit: 'kg',
+      exWeights: {},
+      routines: [routine],
+      equipProfiles: [
+        { id: 'g1', name: 'Main' },
+        { id: 'g2', name: 'Gym B' },
+      ],
+      activeEquipId: 'g1',
+      active: { d: day },
+      exGym: withExGym({}, '0025', { split: true }),
+      deloadCycle: { every: 0, extra: [weekKey(day)] },
+      workouts: [
+        {
+          id: 'w1', d: '2026-11-28', start: 1000, end: 2000, routineIds: ['r1'], gym: { id: 'g1', name: 'Main' },
+          entries: [{ id: '0025', rid: 'r1', target: { ...cfg, weight: 80 }, sets: [{ w: 80, r: 8, done: true }] }],
+        },
+        {
+          id: 'w2', d: '2026-12-03', start: 3000, end: 4000, routineIds: ['r1'], gym: { id: 'g2', name: 'Gym B' },
+          entries: [{ id: '0025', rid: 'r1', target: { ...cfg, weight: 120 }, sets: [{ w: 120, r: 8, done: true }] }],
+        },
+      ],
+    }
+
+    const [entry] = buildSessionEntries(state, routine)
+    expect(entry.plan.kind).toBe('deloadweek')
+    // Active gym is Main (80 kg), so deload week holds 80 kg rather than leaking Gym B's 120 kg
+    expect(entry.target.weight).toBe(80)
   })
 })

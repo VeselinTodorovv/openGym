@@ -34,7 +34,11 @@ export function leftoversOf(S, today) {
   // A session with nothing logged was ticked off as done (a day marked done, an import), not
   // cut short: there is nothing it "didn't get to".
   if (!rids.length || !(Array.isArray(w.entries) && w.entries.length)) return null
-  const done = new Set((w.entries || []).map(e => canonicalExId(String(e?.id))))
+  const done = new Set()
+  for (const e of w.entries || []) {
+    if (e?.id != null) done.add(canonicalExId(String(e.id)))
+    if (e?.gymSwapFrom != null) done.add(canonicalExId(String(e.gymSwapFrom)))
+  }
   const routines = [], ex = []
   for (const rid of rids) {
     const r = (S.routines || []).find(x => x && x.id === rid)
@@ -62,5 +66,7 @@ export function leadEntries(S, lead) {
   if (!lead?.ex?.length) return []
   const want = new Set(lead.ex.map(x => `${x.rid}|${x.id}`))
   const rids = [...new Set(lead.ex.map(x => x.rid))]
-  return buildCombinedEntries(S, rids).entries.filter(e => want.has(`${e.rid}|${e.id}`))
+  return buildCombinedEntries(S, rids).entries.filter(
+    e => want.has(`${e.rid}|${e.id}`) || (e.gymSwapFrom != null && want.has(`${e.rid}|${e.gymSwapFrom}`))
+  )
 }

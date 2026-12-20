@@ -9,6 +9,7 @@ import { brandAt, isGymSplit } from './gym-split.js'
 import { exView, viewTarget } from './ex-unit.js'
 import { isSideSet, isWarmupRow } from './workout-model.js'
 import { todayISO } from './format.js'
+import { resolveRoutineSlots } from './gym-swaps.js'
 
 const TARGET_HELPERS = { modeOf, isPerSide }
 
@@ -30,9 +31,6 @@ export function previewNextRptSession(liveState, entryIdx) {
   const routine = (Array.isArray(liveState.routines) ? liveState.routines : []).find(r => r && r.id === rawEntry.rid)
   if (!routine || routine.excludeFromProgression === true || !Array.isArray(routine.ex)) return null
 
-  const matchingSlots = routine.ex.filter(c => c?.id === rawEntry.id)
-  if (matchingSlots.length !== 1) return null
-
   const matchingRoutineEntries = entries.filter(e => e && e.id === rawEntry.id && e.rid === rawEntry.rid)
   if (matchingRoutineEntries.length !== 1) return null
 
@@ -41,8 +39,22 @@ export function previewNextRptSession(liveState, entryIdx) {
     if (crossEntries.length !== 1) return null
   }
 
-  const slotIdx = routineSlotIndex(routine, entries, entryIdx)
-  if (slotIdx < 0) return null
+  let slotIdx = -1
+  let slotCfg = null
+  if (rawEntry.gymSwapFrom) {
+    if (routine.ex.filter(c => c?.id === rawEntry.gymSwapFrom).length !== 1) return null
+    if (entries.filter(e => e && e.gymSwapFrom === rawEntry.gymSwapFrom && e.rid === rawEntry.rid).length !== 1) return null
+    const resolved = resolveRoutineSlots(liveState, routine)
+    const matches = resolved.map((x, i) => ({ ...x, i })).filter(x => x.swappedFrom === rawEntry.gymSwapFrom && x.cfg?.id === rawEntry.id)
+    if (matches.length !== 1) return null
+    slotIdx = matches[0].i
+    slotCfg = matches[0].cfg
+  } else {
+    if (routine.ex.filter(c => c?.id === rawEntry.id).length !== 1) return null
+    slotIdx = routineSlotIndex(routine, entries, entryIdx)
+    if (slotIdx < 0) return null
+    slotCfg = routine.ex[slotIdx]
+  }
 
   const firstWork = (Array.isArray(rawEntry.sets) ? rawEntry.sets : []).find(s => s && !isWarmupRow(s))
   if (!firstWork || firstWork.done !== true) return null
@@ -77,13 +89,12 @@ export function previewNextRptSession(liveState, entryIdx) {
     active: null,
   }
 
-  const slotCfg = routine.ex[slotIdx]
   const built = buildPlannedEntry(postFinish, slotCfg, routine)
   if (!built || built.plan?.policy !== 'rpt' || built.plan?.kind === 'off') return null
   if (!Array.isArray(built.plan?.why) || !built.plan.why.length) return null
 
   if (postFinish.sessionTargets && typeof postFinish.sessionTargets === 'object') {
-    const stub = routine.ex.map((c, i) => (i === slotIdx ? { id: c?.id, ...built } : { id: c?.id, sets: [] }))
+    const stub = routine.ex.map((c, i) => (i === slotIdx ? { id: slotCfg.id, ...built } : { id: c?.id, sets: [] }))
     if (withSessionTarget(postFinish, routine, stub, todayISO(), TARGET_HELPERS)[slotIdx]?.sessionTarget) {
       return null
     }
