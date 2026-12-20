@@ -9,10 +9,10 @@ import { removeActiveExercise } from '../views/Workout.jsx'
 import { buildSessionEntries } from './session-start.js'
 import { buildCombinedEntries } from './session-merge.js'
 import { exView, storedRow, viewTarget, withExUnit } from './ex-unit.js'
-import { isPerSide } from './history.js'
+import { isPerSide } from './history.ts'
 import { withExGym } from './gym-split.js'
 import { goLighter } from './daily-form.js'
-import { todayISO } from './format.js'
+import { todayISO } from './format.ts'
 import { previewNextRptSession } from './rpt-preview.js'
 
 vi.mock('./sound.js', () => ({ beep: vi.fn(), chime: vi.fn(), vibrate: vi.fn(), alertBuzz: vi.fn(), unlock: vi.fn() }))

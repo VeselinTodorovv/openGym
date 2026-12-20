@@ -494,7 +494,8 @@ describe('SaveGymSwapsSheet & finish-time manual swap persistence', () => {
     expect(savedRestored.entries[0].gymSwapFrom).toBe(HACK)
     expect('manualSwapFrom' in savedRestored.entries[0]).toBe(false)
     expect(leftoversOf(useStore.getState().S, '2026-12-14')).toBeNull()
-    expect(finishCompare(useStore.getState().S, savedRestored)[0].next).toMatchObject({ w: 60, r: 9, sets: 2, kind: 'hold' })
+    // After v1.4.7 (QA 1.4.7): more reps at the same weight when the rule moved up reports kind: 'up'
+    expect(finishCompare(useStore.getState().S, savedRestored)[0].next).toMatchObject({ w: 60, r: 9, sets: 2, kind: 'up' })
   })
 })
 
@@ -565,5 +566,96 @@ describe('GymSwapsSheet', () => {
     click(validBtn)
     expect(useStore.getState().S.equipProfiles[1].swaps).toEqual({ [HACK]: LEG_EXT })
     expect(useUI.getState().sheets).toHaveLength(0)
+  })
+
+  it('suppresses #1705 Different from offer on FinishSummary after accepting a manual swap in SaveGymSwapsSheet', () => {
+    const r = {
+      id: 'r1', name: 'LEGS', prog: 'off',
+      ex: [
+        { id: HACK, sets: 2, reps: 8, weight: 100 },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+      ],
+    }
+    seedState({
+      routines: [r],
+      equipProfiles: [{ id: 'g1', name: 'Main' }, { id: 'g2', name: 'Gym B' }],
+      activeEquipId: 'g2',
+      active: {
+        id: 'w-acc', d: '2026-12-20', start: 1000, routineIds: ['r1'], routineId: 'r1', name: 'LEGS',
+        gym: { id: 'g2', name: 'Gym B' },
+        entries: [
+          {
+            id: LEG_EXT, rid: 'r1', manualSwapFrom: HACK,
+            target: { id: LEG_EXT, sets: 2, reps: 8, weight: 50 },
+            plan: { policy: 'off', kind: 'off' },
+            sets: [{ w: 50, r: 8, done: true }, { w: 50, r: 8, done: true }],
+          },
+          {
+            id: BB_CURL, rid: 'r1',
+            target: { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+            plan: { policy: 'off', kind: 'off' },
+            sets: [{ w: 30, r: 10, done: true }, { w: 30, r: 10, done: true }],
+          },
+        ],
+      },
+    })
+    mount(<SheetHost />)
+    act(() => { finishWorkoutNow({ end: 8000 }) })
+    const yesBtn = [...host.querySelectorAll('[data-sheets] button')].find(b => b.textContent?.trim() === 'Yes')
+    expect(yesBtn).toBeTruthy()
+    click(yesBtn)
+    const continueBtn = [...host.querySelectorAll('[data-sheets] button')].find(b => b.textContent?.trim() === 'Continue')
+    expect(continueBtn).toBeTruthy()
+    click(continueBtn)
+
+    expect(useStore.getState().S.equipProfiles[1].swaps).toEqual({ [HACK]: LEG_EXT })
+    expect(host.querySelector('[data-sheets] [data-update-routine]')).toBeNull()
+  })
+
+  it('preserves original routine slot id in swapFrom when manually swapping an already gym-swapped entry (A -> B -> C)', () => {
+    const r = {
+      id: 'r1', name: 'LEGS', prog: 'off',
+      ex: [
+        { id: HACK, sets: 2, reps: 8, weight: 100, subs: [ONE_LEG_EXT] },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+      ],
+    }
+    seedState({
+      routines: [r],
+      equipProfiles: [{ id: 'g1', name: 'Main' }, { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT } }],
+      activeEquipId: 'g2',
+      active: {
+        id: 'w-chain', d: '2026-12-20', start: 1000, routineIds: ['r1'], routineId: 'r1', name: 'LEGS',
+        gym: { id: 'g2', name: 'Gym B' },
+        entries: [
+          {
+            id: LEG_EXT, rid: 'r1', gymSwapFrom: HACK,
+            target: { id: LEG_EXT, sets: 2, reps: 8, weight: 0, subs: [ONE_LEG_EXT] },
+            plan: { policy: 'off', kind: 'off' },
+            sets: [{ w: 0, r: 8, done: false }, { w: 0, r: 8, done: false }],
+          },
+          {
+            id: BB_CURL, rid: 'r1',
+            target: { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+            plan: { policy: 'off', kind: 'off' },
+            sets: [{ w: 30, r: 10, done: false }, { w: 30, r: 10, done: false }],
+          },
+        ],
+      },
+    })
+    swapActiveWorkoutToBackup(0, ONE_LEG_EXT)
+    const placed = useStore.getState().S.active.entries[0]
+    expect(placed.id).toBe(ONE_LEG_EXT)
+    expect(placed.manualSwapFrom).toBe(HACK)
+    expect(placed.gymSwapFrom).toBeUndefined()
+    expect(placed.swapFrom[0]).toBe(HACK)
+
+    // After finishing, leftoversOf must NOT offer HACK as missed
+    useStore.getState().update(s => {
+      s.active.entries[0].sets[0].done = true
+      s.active.entries[1].sets[0].done = true
+    })
+    finishWorkoutNow()
+    expect(leftoversOf(useStore.getState().S, '2026-12-21')).toBeNull()
   })
 })

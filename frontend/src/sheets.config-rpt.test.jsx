@@ -3,7 +3,7 @@ import React, { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { EXDB, isAssisted } from './lib/exercises.js'
+import { EXDB, isAssisted } from './lib/exercises.ts'
 import { DEF, useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
 import { bindUI } from './components/ui.jsx'
@@ -12,7 +12,7 @@ import Workout from './views/Workout.jsx'
 import RoutineEdit from './views/RoutineEdit.jsx'
 import { buildPlannedEntry } from './lib/session-start.js'
 import { withExUnit, shownWeight } from './lib/ex-unit.js'
-import { isWarmupRow } from './lib/workout-model.js'
+import { isWarmupRow } from './lib/workout-model.ts'
 
 vi.mock('./lib/sound.js', () => ({ beep: vi.fn(), vibrate: vi.fn(), alertBuzz: vi.fn(), unlock: vi.fn(), restOver: vi.fn(), prepareAudio: vi.fn() }))
 vi.mock('./lib/api.js', () => ({ api: vi.fn(() => Promise.resolve({})) }))

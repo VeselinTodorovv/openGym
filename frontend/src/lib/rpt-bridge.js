@@ -4,9 +4,9 @@
 // When jumping to `up` would project fewer than `repsMin` reps at the stated reserve, Set 1
 // temporarily bridges reps above `repsMax` (up to `repsMax + 6 * repStep`) while live back-off
 // sets keep the routine's original `[repsMin, repsMax]` range.
-import { exerciseOf } from './exercises.js'
-import { isBw, isPerSide, repStep, effortOf } from './history.js'
-import { todayISO } from './format.js'
+import { exerciseOf } from './exercises.ts'
+import { isBw, isPerSide, repStep, effortOf } from './history.ts'
+import { todayISO } from './format.ts'
 import { isRptCalisthenics, rptBodyLoadFor } from './bw-load.js'
 
 export const BRIDGE_EXTRA_PER_LIMB = 6

@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import { t } from '../lib/i18n.js'
-import { fmtNum } from '../lib/format.js'
+import { fmtNum } from '../lib/format.ts'
 import Icon from './Icon.jsx'
 
 export function formatRptPreviewTarget(preview) {

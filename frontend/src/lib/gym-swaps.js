@@ -4,12 +4,12 @@
 // leaving every routine untouched. Swapped slots inherit training intent (rep range, effort
 // targets, warm-ups, rest, supersets, `side`) and drop machine/load-specific fields (`weight`,
 // `inc`, `note`, `dbLoad`, `bodyweight`, `assisted`, `subs`, `subCfg`, `pyramidWeight`, `bands`).
-import { exerciseOf, isBodyweightEq, isCardio } from './exercises.js'
-import { isBw, modeOf } from './history.js'
-import { activeGym, gymLabel, gymView, gymsOf, INV_KEYS } from './gym-inventory.js'
+import { exerciseOf, isBodyweightEq, isCardio } from './exercises.ts'
+import { isBw, modeOf } from './history.ts'
+import { activeGym, gymLabel, gymView, gymsOf, INV_KEYS } from './gym-inventory.ts'
 import { currentGymId } from './gym-split.js'
 import { usesBands } from './bands.js'
-import { hasCompletedWork } from './workout-model.js'
+import { hasCompletedWork } from './workout-model.ts'
 import { setVideoOf } from './set-videos.js'
 import { buildPlannedEntry, builtOutOfProgression } from './session-start.js'
 
@@ -18,17 +18,19 @@ const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v)
 // Training-intent fields carried from the routine slot onto the gym substitute.
 // `note` is dropped (seat/pin notes belong to the original machine).
 // `inc` is dropped so progression and RPT back-offs use the target's own stack/plates/default step.
+// `tm`, `tmU`, and `tmInc` are dropped because training maxes are exercise-specific loads like `weight`/`inc`.
 // `side` is kept because `isPerSide(cfg)` reads only from the routine slot (not exercise metadata),
 // and per-side slots store `reps`/`repsMin` as the combined both-sides total.
 const INHERIT_KEYS = [
   'mode', 'sets', 'setsMax', 'reps', 'repsMin', 'repsMax',
   'sec', 'm', 'min', 'speed',
-  'prog', 'rptRir', 'rptRamp', 'topMinRir', 'deloadFactor', 'lastToFailure',
-  'backoff', 'backoffPct',
+  'prog', 'rptRir', 'rptRamp', 'topMinRir', 'deloadFactor', 'lastToFailure', 'failureSets',
+  'accPct', 'intSets', 'intReps', 'intPct', 'intWins',
+  'backoff', 'backoffPct', 'backoffReps',
   'restSec', 'restOff', 'nextRestSec', 'nextRestOff',
   'warmup', 'warmupSets', 'warmupRows', 'warmupRestSec', 'warmupRestOff',
-  'sg', 'sgName', 'sgRest', 'sgCircuit',
-  'tempo', 'intensifier', 'pyramid', 'pyramidRest',
+  'sg', 'sgName', 'sgRest', 'sgGap', 'sgCircuit',
+  'tempo', 'repHold', 'intensifier', 'pyramid', 'pyramidRest',
   'side',
 ]
 

@@ -3,23 +3,23 @@ import {
   POLICIES, POLICIES_FOR, POLICY_NAME, POLICY_DESC, DELOAD_AFTER,
   clampRptRir, defaultRptRirs, isDefaultRptRirs, rptRampOf, rptTargetRirs, rptTopMinRirOf,
   nextPrescription, readSession, stallCount, sessionsFor, selectDeloadCandidate, isZeroBeltLoad, planChanged,
-} from './progression.js'
+} from './progression.ts'
 import { isBackoff, snapBackoff, reactiveNextWeight, applyReactiveRpt } from './backoff.js'
-import { backoffGrid, withPlatePairs } from './plates.js'
-import { withDumbbells, withStack } from './dumbbells.js'
+import { backoffGrid, withPlatePairs } from './plates.ts'
+import { withDumbbells, withStack } from './dumbbells.ts'
 import { buildSessionEntries, buildPlannedEntry, plannedConfigOf, projectedRoutineSlot } from './session-start.js'
-import { buildSets, rerampWarmups, liveReramp } from './history.js'
+import { buildSets, rerampWarmups, liveReramp } from './history.ts'
 import { editWeighIn, removeWeighIn } from './weigh-ins.js'
 import { buildWidgetSnapshot } from './widgets.js'
 import { finishCompare } from './finish-compare.js'
-import { buildCompletedWorkout } from './finish-workout.js'
+import { buildCompletedWorkout } from './finish-workout.ts'
 import { buildPlanBundle, parsePlan, mergePlan } from './plan-share.js'
 import { convertStateUnit } from './units.js'
 import { withExUnit, viewTarget, exUnitOf } from './ex-unit.js'
 import { routineFromSession } from './session-routines.js'
 import { startProgramme } from './programmes.js'
-import { isWarmupRow, isSideSet, makeSideSet, setSideField, toggleSide, WEIGHT_ORIGIN_MANUAL } from './workout-model.js'
-import { EXDB, isAssisted } from './exercises.js'
+import { isWarmupRow, isSideSet, makeSideSet, setSideField, toggleSide, WEIGHT_ORIGIN_MANUAL } from './workout-model.ts'
+import { EXDB, isAssisted } from './exercises.ts'
 
 const BENCH = '0025' // barbell bench press — 20 kg bar, 2.5 kg step
 const DB_BENCH = EXDB.find(e => e.eq === 'dumbbell' && !['upper legs', 'lower legs', 'back', 'hips', 'glutes'].includes(e.bp) && !isAssisted(e.id)).id
@@ -1554,5 +1554,70 @@ describe('Phase 1: Weighted calisthenics system-mass RPT & 0 kg belt continuity'
     const nextZero = nextPrescription(rZero.st, wpFour, { ...rZero.routine, ex: [wpFour] })
     expect(nextZero).toMatchObject({ policy: 'rpt', kind: 'hold', weight: 0, reps: 9 })
     expect(nextZero.why[0]).not.toMatch(/Plan changed/)
+  })
+
+  it('does not hijack upstream TM or % back-off rowWeights sessions into rpt in readSession', () => {
+    // Upstream 5/3/1 (tm + rowWeights): all rows must be checked, not Set 1 only
+    const tmEntry = {
+      id: BENCH,
+      target: { sets: 3, reps: 5, prog: 'wendler', tm: 100, tmU: 'kg', wk: 0, rowWeights: [65, 75, 85] },
+      sets: [
+        { w: 65, r: 5, done: true },
+        { w: 75, r: 5, done: true },
+        { w: 85, r: 3, done: true }, // missed set 3 -> ok must be false!
+      ],
+    }
+    const tmRead = readSession(tmEntry, tmEntry.target)
+    expect(tmRead.ok).toBe(false)
+
+    // Upstream accumulation (tm + rowWeights): set 2 lighter than planned -> ok must be false
+    const accEntry = {
+      id: BENCH,
+      target: { sets: 3, reps: 8, prog: 'accumulation', tm: 100, tmU: 'kg', ph: 'acc', rowWeights: [65, 65, 65] },
+      sets: [
+        { w: 65, r: 8, done: true },
+        { w: 50, r: 8, done: true },
+        { w: 65, r: 8, done: true },
+      ],
+    }
+    expect(readSession(accEntry, accEntry.target).ok).toBe(false)
+
+    // Upstream % back-off (backoffPct + rowWeights): grades with pct rule, not rpt
+    const pctEntry = {
+      id: BENCH,
+      target: { sets: 3, reps: 5, backoff: true, backoffPct: 85, rowWeights: [100, 85, 85], rowReps: [5, 8, 8] },
+      sets: [
+        { w: 100, r: 5, done: true },
+        { w: 85, r: 8, done: true },
+        { w: 85, r: 8, done: true },
+      ],
+    }
+    const pctRead = readSession(pctEntry, pctEntry.target)
+    expect(pctRead.ok).toBe(true)
+    expect(pctRead.goal).toBe(5)
+
+    // Legacy rowWeights-only rpt (no tm, no backoffPct, no non-rpt prog) STILL grades as rpt
+    const legacyRpt = {
+      id: BENCH,
+      target: { sets: 3, reps: 10, repsMin: 6, weight: 80, rowWeights: [80, 72.5, 72.5] },
+      sets: [
+        { w: 80, r: 7, done: true }, // Set 1 hits repsMin (6) -> ok: true
+        { w: 70, r: 4, done: true },
+        { w: 65, r: 3, done: true },
+      ],
+    }
+    expect(readSession(legacyRpt, legacyRpt.target).ok).toBe(true)
+
+    // target.rpt always takes priority even if rowWeights were present
+    const stampedRpt = {
+      id: BENCH,
+      target: { sets: 3, reps: 10, repsMin: 6, weight: 80, rpt: { rirs: [2, 1, 0], repsMin: 6, reps: 10 } },
+      sets: [
+        { w: 80, r: 6, done: true },
+        { w: 70, r: 3, done: true },
+        { w: 65, r: 2, done: true },
+      ],
+    }
+    expect(readSession(stampedRpt, stampedRpt.target).ok).toBe(true)
   })
 })
