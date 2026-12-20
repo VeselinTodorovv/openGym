@@ -2,7 +2,7 @@
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
-import { activeGym, gymLabel, gymsOf } from '../lib/gym-inventory.js'
+import { activeGym, gymLabel, gymsOf } from '../lib/gym-inventory.ts'
 import { gymSwapsOf, swapCollisionReason, withGymSwap, withoutGymSwap } from '../lib/gym-swaps.js'
 import { exercisePicker } from '../sheets.jsx'
 import { displayName, formatSwapCollision } from './SaveGymSwapsSheet.jsx'

@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import { BRIDGE_EXTRA_PER_LIMB, projectBridgeLoad, evaluateRptBridge } from './rpt-bridge.js'
-import { nextPrescription } from './progression.js'
+import { nextPrescription } from './progression.ts'
 import { buildPlannedEntry } from './session-start.js'
-import { withDumbbells, withStack } from './dumbbells.js'
+import { withDumbbells, withStack } from './dumbbells.ts'
 import { withExUnit } from './ex-unit.js'
-import { isWarmupRow } from './workout-model.js'
+import { isWarmupRow } from './workout-model.ts'
 
 const LAT_RAISE = '0334'          // dumbbell lateral raise (normal external load)
 const BENCH = '0025'              // barbell bench press (normal external load)

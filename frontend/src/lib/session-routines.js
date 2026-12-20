@@ -1,6 +1,6 @@
-import { uid } from './format.js'
-import { modeOf, defaultConfig, isPerSide, entryRoutineId, setsFromRows } from './history.js'
-import { isSideSet, isWarmupRow, hasCompletedWork, modeForEntry, dropsOf } from './workout-model.js'
+import { uid } from './format.ts'
+import { modeOf, defaultConfig, isPerSide, entryRoutineId, setsFromRows } from './history.ts'
+import { isSideSet, isWarmupRow, hasCompletedWork, modeForEntry, dropsOf } from './workout-model.ts'
 
 // A saved workout is evidence of what was logged, not a live routine. Copy only its flat
 // exercise setup on this explicit action; finishing a workout never calls this helper.
@@ -95,7 +95,11 @@ function copiedEntry(entry, source) {
   // is still retained by buildCompletedWorkout, but its two-limb state cannot fit a flat routine.
   // Under "Top set & back-offs" (`rpt`) the first completed work set is the top set; the trailing
   // sets are lighter back-offs derived from it, so copying the last set would save a back-off load.
-  const isRpt = (entry?.target?.prog || source?.prog) === 'rpt' || !!entry?.target?.rpt || Array.isArray(entry?.target?.rowWeights)
+  const legacyRptRowWeights = Array.isArray(entry?.target?.rowWeights)
+    && !(Number(entry?.target?.tm) > 0)
+    && !(Number(entry?.target?.backoffPct) > 0)
+    && (!entry?.target?.prog || entry?.target?.prog === 'rpt')
+  const isRpt = !!entry?.target?.rpt || (entry?.target?.prog || source?.prog) === 'rpt' || legacyRptRowWeights
   const done = work.filter(candidate => candidate?.done === true)
   const row = (isRpt ? (work[0]?.done === true ? work[0] : null) : done.at(-1)) || null
   const hasTarget = !!entry?.target && typeof entry.target === 'object'
@@ -206,6 +210,12 @@ export function routineAdditions(active, routines = []) {
     routineId: routine.id, name: routine.name, ex: groupIds(entries.map(e => copiedEntry(e, routine))),
   }))
 }
+
+/**
+ * One session entry set up as a slot of `routine`, the way Save as routine and "New in this
+ * workout" copy it (copiedEntry): its own superset tag kept as it was, for the caller to tidy.
+ */
+export const slotFromEntry = (entry, routine) => copiedEntry(entry, routine)
 
 /** Append those exercises to the routine (a store draft), skipping any it has by now. Returns how many. */
 export function addToRoutine(routine, ex) {

@@ -8,7 +8,7 @@
 //                           start) already holds: those exercises come with it anyway
 //   leadEntries(S, lead)    the session entries for them, built like Start builds a routine's
 import { buildCombinedEntries } from './session-merge.js'
-import { canonicalExId } from './exercises.js'
+import { canonicalExId } from './exercises.ts'
 
 // An offer older than this is a different week's plan, not a session to finish.
 export const LEFTOVER_DAYS = 7
@@ -34,9 +34,12 @@ export function leftoversOf(S, today) {
   // A session with nothing logged was ticked off as done (a day marked done, an import), not
   // cut short: there is nothing it "didn't get to".
   if (!rids.length || !(Array.isArray(w.entries) && w.entries.length)) return null
+  // An exercise swapped for another in its slot counts as done (swapFrom or gymSwapFrom); one
+  // removed, or whose replacement was never touched, leaves no trace in the entries and is still left over.
   const done = new Set()
   for (const e of w.entries || []) {
     if (e?.id != null) done.add(canonicalExId(String(e.id)))
+    if (Array.isArray(e?.swapFrom)) for (const id of e.swapFrom) if (id != null) done.add(canonicalExId(String(id)))
     if (e?.gymSwapFrom != null) done.add(canonicalExId(String(e.gymSwapFrom)))
   }
   const routines = [], ex = []

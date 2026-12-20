@@ -86,7 +86,7 @@ const weekday = d => (typeof d === 'number' ? d : typeof d === 'string' && /^\d$
 // any id an import or an older build ever wrote, and no room for a paragraph.
 export const ID_MAX = 64;
 // The progression engine's policies (frontend/src/lib/progression.js POLICIES, validate.js).
-const POLICIES = ['off', 'linear', 'greyskull', 'double', 'steady', 'triple', 'rpt', 'undulating', 'density', 'ladder', 'time'];
+const POLICIES = ['off', 'linear', 'greyskull', 'double', 'steady', 'triple', 'rpt', 'undulating', 'density', 'ladder', 'time', 'wendler', 'accumulation'];
 const ident = v => (typeof v === 'string' ? v.slice(0, ID_MAX) : typeof v === 'number' && Number.isFinite(v) ? v : null);
 const policy = v => (POLICIES.includes(v) ? v : null);
 // A finite number, or a number written as a short string (the app writes numbers, but a
@@ -228,7 +228,13 @@ function readSession(entry, fallback) {
   // "Top set & back-offs" (`rpt`): Set 1 (the first completed non-warmup set) decides whether
   // the session stayed inside the rep range; back-off sets never invent a stall. Unloaded 0 kg
   // bodyweight degrades to the ordinary all-sets bodyweight rule, matching progression.js.
-  const isRpt = !!(entry?.target?.rpt || Array.isArray(entry?.target?.rowWeights) || (target.prog || fallback?.prog) === 'rpt')
+  // In v1.4.7 training-max (`tm`) and `% back-off` (`backoffPct`) sessions also stamp `rowWeights`,
+  // so only fall back to `rowWeights` when neither is present and `target.prog` is unset or `rpt`.
+  const legacyRptRowWeights = Array.isArray(entry?.target?.rowWeights)
+    && !(Number(target.tm) > 0)
+    && !(Number(target.backoffPct) > 0)
+    && (!target.prog || target.prog === 'rpt');
+  const isRpt = !!(entry?.target?.rpt || (target.prog || fallback?.prog) === 'rpt' || legacyRptRowWeights)
     && !(bw && baseWeight <= 0 && !(Number(target.weight) > 0));
   if (isRpt) {
     const stride = isPerSide(merged) ? 2 : 1;

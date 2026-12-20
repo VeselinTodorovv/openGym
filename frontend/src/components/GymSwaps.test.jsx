@@ -494,7 +494,8 @@ describe('SaveGymSwapsSheet & finish-time manual swap persistence', () => {
     expect(savedRestored.entries[0].gymSwapFrom).toBe(HACK)
     expect('manualSwapFrom' in savedRestored.entries[0]).toBe(false)
     expect(leftoversOf(useStore.getState().S, '2026-12-14')).toBeNull()
-    expect(finishCompare(useStore.getState().S, savedRestored)[0].next).toMatchObject({ w: 60, r: 9, sets: 2, kind: 'hold' })
+    // After v1.4.7 (QA 1.4.7): more reps at the same weight when the rule moved up reports kind: 'up'
+    expect(finishCompare(useStore.getState().S, savedRestored)[0].next).toMatchObject({ w: 60, r: 9, sets: 2, kind: 'up' })
   })
 })
 
@@ -565,5 +566,229 @@ describe('GymSwapsSheet', () => {
     click(validBtn)
     expect(useStore.getState().S.equipProfiles[1].swaps).toEqual({ [HACK]: LEG_EXT })
     expect(useUI.getState().sheets).toHaveLength(0)
+  })
+
+  it('suppresses #1705 Different from offer on FinishSummary after accepting a manual swap in SaveGymSwapsSheet', () => {
+    const r = {
+      id: 'r1', name: 'LEGS', prog: 'off',
+      ex: [
+        { id: HACK, sets: 2, reps: 8, weight: 100 },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+      ],
+    }
+    seedState({
+      routines: [r],
+      equipProfiles: [{ id: 'g1', name: 'Main' }, { id: 'g2', name: 'Gym B' }],
+      activeEquipId: 'g2',
+      active: {
+        id: 'w-acc', d: '2026-12-20', start: 1000, routineIds: ['r1'], routineId: 'r1', name: 'LEGS',
+        gym: { id: 'g2', name: 'Gym B' },
+        entries: [
+          {
+            id: LEG_EXT, rid: 'r1', manualSwapFrom: HACK,
+            target: { id: LEG_EXT, sets: 2, reps: 8, weight: 50 },
+            plan: { policy: 'off', kind: 'off' },
+            sets: [{ w: 50, r: 8, done: true }, { w: 50, r: 8, done: true }],
+          },
+          {
+            id: BB_CURL, rid: 'r1',
+            target: { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+            plan: { policy: 'off', kind: 'off' },
+            sets: [{ w: 30, r: 10, done: true }, { w: 30, r: 10, done: true }],
+          },
+        ],
+      },
+    })
+    mount(<SheetHost />)
+    act(() => { finishWorkoutNow({ end: 8000 }) })
+    const yesBtn = [...host.querySelectorAll('[data-sheets] button')].find(b => b.textContent?.trim() === 'Yes')
+    expect(yesBtn).toBeTruthy()
+    click(yesBtn)
+    const continueBtn = [...host.querySelectorAll('[data-sheets] button')].find(b => b.textContent?.trim() === 'Continue')
+    expect(continueBtn).toBeTruthy()
+    click(continueBtn)
+
+    expect(useStore.getState().S.equipProfiles[1].swaps).toEqual({ [HACK]: LEG_EXT })
+    expect(host.querySelector('[data-sheets] [data-update-routine]')).toBeNull()
+  })
+
+  it('preserves original routine slot id in swapFrom when manually swapping an already gym-swapped entry (A -> B -> C)', () => {
+    const r = {
+      id: 'r1', name: 'LEGS', prog: 'off',
+      ex: [
+        { id: HACK, sets: 2, reps: 8, weight: 100, subs: [ONE_LEG_EXT] },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+      ],
+    }
+    seedState({
+      routines: [r],
+      equipProfiles: [{ id: 'g1', name: 'Main' }, { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT } }],
+      activeEquipId: 'g2',
+      active: {
+        id: 'w-chain', d: '2026-12-20', start: 1000, routineIds: ['r1'], routineId: 'r1', name: 'LEGS',
+        gym: { id: 'g2', name: 'Gym B' },
+        entries: [
+          {
+            id: LEG_EXT, rid: 'r1', gymSwapFrom: HACK,
+            target: { id: LEG_EXT, sets: 2, reps: 8, weight: 0, subs: [ONE_LEG_EXT] },
+            plan: { policy: 'off', kind: 'off' },
+            sets: [{ w: 0, r: 8, done: false }, { w: 0, r: 8, done: false }],
+          },
+          {
+            id: BB_CURL, rid: 'r1',
+            target: { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+            plan: { policy: 'off', kind: 'off' },
+            sets: [{ w: 30, r: 10, done: false }, { w: 30, r: 10, done: false }],
+          },
+        ],
+      },
+    })
+    swapActiveWorkoutToBackup(0, ONE_LEG_EXT)
+    const placed = useStore.getState().S.active.entries[0]
+    expect(placed.id).toBe(ONE_LEG_EXT)
+    expect(placed.manualSwapFrom).toBe(HACK)
+    expect(placed.gymSwapFrom).toBeUndefined()
+    expect(placed.swapFrom[0]).toBe(HACK)
+
+    // After finishing, leftoversOf must NOT offer HACK as missed
+    useStore.getState().update(s => {
+      s.active.entries[0].sets[0].done = true
+      s.active.entries[1].sets[0].done = true
+    })
+    finishWorkoutNow()
+    expect(leftoversOf(useStore.getState().S, '2026-12-21')).toBeNull()
+  })
+})
+
+describe('mid-workout gym switch confirm path (prevGymId)', () => {
+  const mkSwapState = (profiles, startGymId) => {
+    const r = {
+      id: 'r1', name: 'LEGS', prog: 'off',
+      ex: [
+        { id: HACK, sets: 2, reps: 8, weight: 100 },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+      ],
+    }
+    const base = {
+      unit: 'kg', workouts: [], routines: [r], customEx: [], bodyweight: [], measurements: [],
+      week: {}, dayPlan: {}, queue: null, restSec: 90, exNotes: {}, favEx: [], gymCards: [],
+      equipProfiles: profiles, activeEquipId: startGymId, invGym: startGymId, exWeights: {}, barWeights: {},
+    }
+    const built = buildCombinedEntries(base, ['r1'])
+    const startGym = profiles.find(p => p.id === startGymId)
+    return {
+      ...base,
+      active: {
+        id: 'w-switch', d: '2026-12-20', start: 5000, cur: 0, routineIds: ['r1'], routineId: 'r1', name: 'LEGS',
+        gym: { id: startGym.id, name: startGym.name },
+        entries: built.entries,
+      },
+    }
+  }
+
+  const clickButtonByText = (container, text) => {
+    const btn = [...container.querySelectorAll('button, .menu-item')].find(b => b.textContent.trim().includes(text))
+    expect(btn, `button or menu item containing "${text}"`).toBeTruthy()
+    click(btn)
+  }
+
+  it('reverts Gym B swaps when switching to a gym with no swaps via Workout header confirm', () => {
+    const profiles = [
+      { id: 'g1', name: 'Athletic Studentski' },
+      { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT, [BB_CURL]: EZ_CURL } },
+    ]
+    act(() => { seedState(mkSwapState(profiles, 'g2')) })
+    expect(useStore.getState().S.active.entries.map(e => e.id)).toEqual([LEG_EXT, EZ_CURL])
+
+    mount(<MemoryRouter><Workout /><SheetHost /></MemoryRouter>)
+    const hdrGym = host.querySelector('.whdr-gym')
+    expect(hdrGym).toBeTruthy()
+    click(hdrGym)
+    clickButtonByText(host.querySelector('[data-sheets]'), 'Athletic Studentski')
+    expect(host.querySelector('[data-sheets]').textContent).toContain('Will swap:')
+    clickButtonByText(host.querySelector('[data-sheets]'), 'Switch')
+
+    const active = useStore.getState().S.active
+    expect(active.gym.id).toBe('g1')
+    expect(active.entries.map(e => e.id)).toEqual([HACK, BB_CURL])
+    expect(active.entries[0].gymSwapFrom).toBeUndefined()
+    expect(active.entries[1].gymSwapFrom).toBeUndefined()
+  })
+
+  it('reverts Gym B swaps when switching to a gym with no swaps via GymPill confirm', () => {
+    const profiles = [
+      { id: 'g1', name: 'Athletic Studentski' },
+      { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT, [BB_CURL]: EZ_CURL } },
+    ]
+    act(() => { seedState(mkSwapState(profiles, 'g2')) })
+    expect(useStore.getState().S.active.entries.map(e => e.id)).toEqual([LEG_EXT, EZ_CURL])
+
+    mount(<><GymPill /><SheetHost /></>)
+    const pill = host.querySelector('button[aria-label="Gym: Gym B"]')
+    expect(pill).toBeTruthy()
+    click(pill)
+    clickButtonByText(host.querySelector('[data-sheets]'), 'Athletic Studentski')
+    expect(host.querySelector('[data-sheets]').textContent).toContain('Will swap:')
+    clickButtonByText(host.querySelector('[data-sheets]'), 'Switch')
+
+    const active = useStore.getState().S.active
+    expect(active.gym.id).toBe('g1')
+    expect(active.entries.map(e => e.id)).toEqual([HACK, BB_CURL])
+    expect(active.entries[0].gymSwapFrom).toBeUndefined()
+    expect(active.entries[1].gymSwapFrom).toBeUndefined()
+  })
+
+  it('re-swaps to Gym C own swaps and reverts unmapped slot when switching Gym B -> Gym C', () => {
+    const profiles = [
+      { id: 'g1', name: 'Main' },
+      { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT, [BB_CURL]: EZ_CURL } },
+      { id: 'g3', name: 'Gym C', swaps: { [HACK]: ONE_LEG_EXT } },
+    ]
+    act(() => { seedState(mkSwapState(profiles, 'g2')) })
+    expect(useStore.getState().S.active.entries.map(e => e.id)).toEqual([LEG_EXT, EZ_CURL])
+
+    mount(<><GymPill /><SheetHost /></>)
+    click(host.querySelector('button[aria-label="Gym: Gym B"]'))
+    clickButtonByText(host.querySelector('[data-sheets]'), 'Gym C')
+    expect(host.querySelector('[data-sheets]').textContent).toContain('Will swap:')
+    clickButtonByText(host.querySelector('[data-sheets]'), 'Switch')
+
+    const active = useStore.getState().S.active
+    expect(active.gym.id).toBe('g3')
+    expect(active.entries.map(e => e.id)).toEqual([ONE_LEG_EXT, BB_CURL])
+    expect(active.entries[0].gymSwapFrom).toBe(HACK)
+    expect(active.entries[1].gymSwapFrom).toBeUndefined()
+  })
+
+  it('round-trips Main -> Gym B -> Main cleanly via GymPill confirm', () => {
+    const profiles = [
+      { id: 'g1', name: 'Main' },
+      { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT, [BB_CURL]: EZ_CURL } },
+    ]
+    act(() => { seedState(mkSwapState(profiles, 'g1')) })
+    expect(useStore.getState().S.active.entries.map(e => e.id)).toEqual([HACK, BB_CURL])
+
+    mount(<><GymPill /><SheetHost /></>)
+    click(host.querySelector('button[aria-label="Gym: Main"]'))
+    clickButtonByText(host.querySelector('[data-sheets]'), 'Gym B')
+    expect(host.querySelector('[data-sheets]').textContent).toContain('Will swap:')
+    clickButtonByText(host.querySelector('[data-sheets]'), 'Switch')
+
+    let active = useStore.getState().S.active
+    expect(active.gym.id).toBe('g2')
+    expect(active.entries.map(e => e.id)).toEqual([LEG_EXT, EZ_CURL])
+    expect(active.entries[0].gymSwapFrom).toBe(HACK)
+    expect(active.entries[1].gymSwapFrom).toBe(BB_CURL)
+
+    click(host.querySelector('button[aria-label="Gym: Gym B"]'))
+    clickButtonByText(host.querySelector('[data-sheets]'), 'Main')
+    expect(host.querySelector('[data-sheets]').textContent).toContain('Will swap:')
+    clickButtonByText(host.querySelector('[data-sheets]'), 'Switch')
+
+    active = useStore.getState().S.active
+    expect(active.gym.id).toBe('g1')
+    expect(active.entries.map(e => e.id)).toEqual([HACK, BB_CURL])
+    expect(active.entries[0].gymSwapFrom).toBeUndefined()
+    expect(active.entries[1].gymSwapFrom).toBeUndefined()
   })
 })

@@ -4,8 +4,8 @@ import { useState } from 'react'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
-import { EXIDX } from '../lib/exercises.js'
-import { exerciseNameText } from '../lib/format.js'
+import { EXIDX } from '../lib/exercises.ts'
+import { exerciseNameText } from '../lib/format.ts'
 import { applySavedGymSwaps, swapCollisionReason, withGymSwap } from '../lib/gym-swaps.js'
 import { Button, Segmented } from './ui.jsx'
 
@@ -62,7 +62,7 @@ export default function SaveGymSwapsSheet({ candidates = [], workoutId, onContin
       useStore.getState().autoBackupNow()
     }
     close()
-    if (typeof onContinue === 'function') onContinue()
+    if (typeof onContinue === 'function') onContinue(accepted)
   }
 
   return <>
