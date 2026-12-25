@@ -633,6 +633,53 @@ export function activeOrUpcomingBlock(S, today = todayISO()) {
   return upcoming[0] || null
 }
 
+/** Returns up to `limit` most-recent rated top-set RPEs for `exId` (newest first). */
+export function recentTopSetRpes(S, exId, { gymId = null, limit = 3 } = {}) {
+  if (!exId || !(limit > 0)) return []
+  const V = exView(S, exId)
+  const dbMode = currentDbLoad(V, exId)
+  const targetCtx = gymId != null ? { gym: gymId, brand: brandAt(S, exId, gymId) } : null
+  const workouts = (Array.isArray(V?.workouts) ? V.workouts : [])
+    .map((w, i) => ({ w, i, t: workoutAt(w) }))
+    .sort((a, b) => {
+      const ta = Number.isFinite(a.t) ? a.t : 0
+      const tb = Number.isFinite(b.t) ? b.t : 0
+      return tb !== ta ? tb - ta : b.i - a.i
+    })
+  const out = []
+  for (const { w } of workouts) {
+    if (out.length >= limit) break
+    if (!w || !isIsoDate(w.d) || w.noProg === true) continue
+    const entries = Array.isArray(w.entries) ? w.entries : []
+    let picked = null
+    for (const e of entries) {
+      if (!e || e.id !== exId) continue
+      if (entryExcluded(w, e)) continue
+      if (isAssisted(e.id) || e.target?.assisted === true) continue
+      if (targetCtx && !matchesContext(entryContext(w, e), targetCtx)) continue
+      const en = entryAs(e, dbMode)
+      if (modeOf(en.target || en) !== 'reps') continue
+      const top = selectTopWorkSet(en)
+      if (!top) continue
+      let rpe = null
+      if (isSideSet(top)) {
+        const rirL = rirOf(top.sides?.L)
+        const rirR = rirOf(top.sides?.R)
+        if (rirL != null && rirR != null) rpe = Math.max(10 - rirL, 10 - rirR)
+      } else {
+        const rir = rirOf(top)
+        if (rir != null) rpe = 10 - rir
+      }
+      if (rpe != null) {
+        picked = { d: w.d, rpe: Math.round(rpe * 10) / 10 }
+        break
+      }
+    }
+    if (picked) out.push(picked)
+  }
+  return out
+}
+
 /** Returns targets newly hit for the first time in their block on workout `w`. */
 export function workoutBlockHits(S, w) {
   if (!w || !isIsoDate(w.d) || w.id == null) return []

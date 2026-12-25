@@ -1,0 +1,577 @@
+// Modal sheet for managing fork-owned Training Blocks & Lift Targets (`S.forkBlocks`).
+import { useMemo, useState } from 'react'
+import { useStore } from '../store/useStore.js'
+import { useUI } from '../store/useUI.js'
+import {
+  BLOCK_1_DEFAULTS,
+  addBlock,
+  baselineOverrideE1rm,
+  blockLifecycle,
+  blocksOf,
+  closeBlock,
+  deleteBlock,
+  evalBlock,
+  evalTarget,
+  recentTopSetRpes,
+  removeTarget,
+  reopenBlock,
+  updateBlock,
+  upsertTarget,
+} from '../lib/blocks.js'
+import { exUnitOf, exView, profileUnit, shownWeight, storedWeight } from '../lib/ex-unit.js'
+import { baseWeightFor, inventoryFor, loadKindFor, rowLoad } from '../lib/plates.ts'
+import { plateText } from '../lib/plate-text.js'
+import { usesBar } from '../lib/bar.ts'
+import { isPerSide } from '../lib/history.ts'
+import { gymsOf, gymLabel } from '../lib/gym-inventory.ts'
+import { fmtNum, todayISO } from '../lib/format.ts'
+import { t } from '../lib/i18n.js'
+import { exercisePicker } from '../sheets.jsx'
+import { baselineSourceLabel, blockExerciseName, statusLabel, statusTint } from './BlocksCard.jsx'
+import { Button } from './ui.jsx'
+import Icon from './Icon.jsx'
+
+const update = (...a) => useStore.getState().update(...a)
+const round2 = x => Math.round(x * 100) / 100
+const round1 = x => Math.round(x * 10) / 10
+
+function lifecycleLabel(lifecycle) {
+  switch (lifecycle) {
+    case 'active': return t('Active')
+    case 'upcoming': return t('Upcoming')
+    case 'closed': return t('Closed')
+    default: return t('Ended')
+  }
+}
+
+function parseOptionalNum(raw) {
+  const s = String(raw ?? '').trim().replace(',', '.')
+  if (!s) return null
+  const n = Number(s)
+  return Number.isFinite(n) ? n : null
+}
+
+function defaultBlockDraft(existingCount) {
+  if (existingCount === 0) {
+    return {
+      name: BLOCK_1_DEFAULTS.name,
+      startDate: BLOCK_1_DEFAULTS.startDate,
+      endDate: BLOCK_1_DEFAULTS.endDate,
+      note: '',
+    }
+  }
+  const today = todayISO()
+  const end = new Date(`${today}T12:00:00Z`)
+  end.setUTCDate(end.getUTCDate() + 83)
+  return {
+    name: `${t('Block')} ${existingCount + 1}`,
+    startDate: today,
+    endDate: end.toISOString().slice(0, 10),
+    note: '',
+  }
+}
+
+export function TargetEditor({ S, block, initialTarget = null, today = todayISO(), onSave, onCancel }) {
+  const toast = useUI(s => s.toast)
+  const [exId, setExId] = useState(initialTarget?.exId || '')
+  const [gymId, setGymId] = useState(initialTarget?.gymId || '')
+  const [totalStr, setTotalStr] = useState(() => {
+    if (!initialTarget?.exId) return ''
+    return String(shownWeight(S, initialTarget.exId, initialTarget.targetW))
+  })
+  const [repsStr, setRepsStr] = useState(() => (initialTarget?.targetReps != null ? String(initialTarget.targetReps) : '6'))
+  const [maxRpeStr, setMaxRpeStr] = useState(() => (initialTarget?.maxRpe != null ? String(initialTarget.maxRpe) : '9'))
+
+  // Optional baseline override (weight × reps + optional RPE)
+  const initOv = initialTarget?.baselineOverride && typeof initialTarget.baselineOverride === 'object'
+    ? initialTarget.baselineOverride
+    : null
+  const [ovWStr, setOvWStr] = useState(() => (initOv && initialTarget?.exId ? String(shownWeight(S, initialTarget.exId, initOv.w)) : ''))
+  const [ovRStr, setOvRStr] = useState(() => (initOv ? String(initOv.r) : ''))
+  const [ovRpeStr, setOvRpeStr] = useState(() => (initOv?.rpe != null ? String(initOv.rpe) : ''))
+
+  const V = useMemo(() => (exId ? exView(S, exId) : S), [S, exId])
+  const unit = exId ? exUnitOf(S, exId) : profileUnit(S)
+  const profUnit = profileUnit(S)
+  const loadKind = exId ? loadKindFor(V, exId) : 'none'
+  const baseW = exId ? baseWeightFor(V, exId) : 0
+  const inv = useMemo(() => inventoryFor(V), [V])
+  const bar = exId ? usesBar(exId) : false
+  const unilateral = exId ? isPerSide({ id: exId }) : false
+
+  const parsedTotal = parseOptionalNum(totalStr)
+  const shownTotal = Math.max(0, parsedTotal ?? 0)
+  // Clamped >= 0 so total-below-bar (e.g. 1194 with base 34 and total 25) never yields negatives.
+  const perSideShown = loadKind === 'pairs'
+    ? (parsedTotal == null ? '' : (shownTotal > baseW ? round2((shownTotal - baseW) / 2) : 0))
+    : null
+  const loadInfo = exId ? rowLoad(loadKind, shownTotal, baseW, inv) : null
+  const plateLine = loadInfo ? plateText(loadInfo, { unit, base: baseW, first: true, bar }) : ''
+  const storedTotalVal = exId ? storedWeight(S, exId, shownTotal) : shownTotal
+
+  const repsNum = Math.round(parseOptionalNum(repsStr) ?? 0)
+  const maxRpeNum = parseOptionalNum(maxRpeStr)
+
+  const ovWNum = parseOptionalNum(ovWStr)
+  const ovRNum = Math.round(parseOptionalNum(ovRStr) ?? 0)
+  const ovRpeNum = parseOptionalNum(ovRpeStr)
+  const draftOverride = useMemo(() => {
+    if (!exId || ovWNum == null || ovWNum < 0 || ovRNum < 1) return null
+    return {
+      w: storedWeight(S, exId, ovWNum),
+      r: ovRNum,
+      ...(ovRpeNum != null && ovRpeNum >= 5 && ovRpeNum <= 10 ? { rpe: ovRpeNum } : {}),
+    }
+  }, [S, exId, ovWNum, ovRNum, ovRpeNum])
+
+  const overrideE1rm = useMemo(
+    () => (exId && draftOverride ? baselineOverrideE1rm(S, exId, draftOverride) : null),
+    [S, exId, draftOverride]
+  )
+
+  // Live evaluation for "needs e1RM X · +Y% vs baseline" and baseline source/date preview.
+  const preview = useMemo(() => {
+    if (!exId || repsNum < 1) return null
+    const draftTarget = {
+      id: initialTarget?.id || '_preview',
+      exId,
+      ...(gymId ? { gymId } : {}),
+      targetW: storedTotalVal,
+      targetReps: repsNum,
+      maxRpe: maxRpeNum != null ? maxRpeNum : null,
+      ...(draftOverride ? { baselineOverride: draftOverride } : {}),
+    }
+    return evalTarget(S, block, draftTarget, today)
+  }, [S, block, initialTarget?.id, exId, gymId, storedTotalVal, repsNum, maxRpeNum, draftOverride, today])
+
+  const last3Rpes = useMemo(
+    () => (exId ? recentTopSetRpes(S, exId, { gymId: gymId || null, limit: 3 }) : []),
+    [S, exId, gymId]
+  )
+
+  const pickExercise = () => {
+    const p = exercisePicker(picked => {
+      p.close()
+      setExId(picked.id)
+      const seed = S?.exWeights?.[picked.id]?.w
+      if (typeof seed === 'number' && seed > 0 && !totalStr) {
+        setTotalStr(String(shownWeight(S, picked.id, seed)))
+      }
+    }, { title: t('Choose lift') })
+  }
+
+  const onPerSideChange = raw => {
+    const ps = parseOptionalNum(raw)
+    if (ps == null) {
+      setTotalStr(baseW > 0 ? String(baseW) : '')
+      return
+    }
+    const clamped = Math.max(0, ps)
+    setTotalStr(String(round2(baseW + 2 * clamped)))
+  }
+
+  const submit = e => {
+    e?.preventDefault?.()
+    if (!exId) { toast(t('Pick a lift first.')); return }
+    const parsedW = parseOptionalNum(totalStr)
+    if (parsedW == null || parsedW < 0) { toast(t('Enter a valid target weight.')); return }
+    if (!(repsNum >= 1)) { toast(t('Enter at least 1 rep.')); return }
+    if (maxRpeNum != null && (maxRpeNum < 5 || maxRpeNum > 10)) {
+      toast(t('Max RPE must be between 5 and 10.'))
+      return
+    }
+    onSave({
+      ...(initialTarget?.id ? { id: initialTarget.id } : {}),
+      exId,
+      ...(gymId ? { gymId } : {}),
+      targetW: storedWeight(S, exId, parsedW),
+      targetReps: repsNum,
+      maxRpe: maxRpeNum != null ? Math.round(maxRpeNum * 2) / 2 : null,
+      ...(draftOverride ? { baselineOverride: draftOverride } : {}),
+    })
+  }
+
+  const gyms = gymsOf(S)
+  const deltaPct = preview?.targetE1rm != null && preview?.baseline?.e1rm > 0
+    ? round1(((preview.targetE1rm - preview.baseline.e1rm) / preview.baseline.e1rm) * 100)
+    : null
+
+  return (
+    <form onSubmit={submit} data-target-editor="true" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <h4 style={{ margin: '4px 0' }}>{initialTarget ? t('Edit target') : t('Add target')}</h4>
+
+      <div>
+        <div className="small dim" style={{ marginBottom: 4 }}>{t('Lift')}</div>
+        <Button type="button" onClick={pickExercise} data-pick-lift="true">
+          {exId ? blockExerciseName(S, exId) : t('Choose lift')}
+        </Button>
+      </div>
+
+      {gyms.length > 0 && (
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <span className="small dim">{t('Gym filter (optional)')}</span>
+          <select className="input" value={gymId} onChange={e => setGymId(e.target.value)} aria-label={t('Gym filter')}>
+            <option value="">{t('All gyms')}</option>
+            {gyms.map(g => <option key={g.id} value={g.id}>{gymLabel(g)}</option>)}
+          </select>
+        </label>
+      )}
+
+      {loadKind === 'pairs' && (
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <span className="small dim">{t('Per side ({0})', unit)}</span>
+          <input
+            type="number"
+            className="input"
+            step="0.25"
+            min="0"
+            aria-label={t('Per side ({0})', unit)}
+            value={perSideShown}
+            onChange={e => onPerSideChange(e.target.value)}
+          />
+        </label>
+      )}
+
+      <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <span className="small dim">{t('Total weight ({0})', unit)}</span>
+        <input
+          type="number"
+          className="input"
+          step="0.25"
+          min="0"
+          aria-label={t('Total weight ({0})', unit)}
+          value={totalStr}
+          onChange={e => setTotalStr(e.target.value)}
+        />
+      </label>
+
+      {exId && (
+        <div className="small muted" data-weight-meta="true" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          {plateLine && (
+            <div data-plate-line="true">
+              {plateLine}
+              {loadInfo?.missing > 0 && <> · {t('{0} short', `${fmtNum(loadInfo.missing)} ${unit}`)}</>}
+            </div>
+          )}
+          <div data-stored-total="true">
+            {t('Stored total')}: {fmtNum(storedTotalVal)} {profUnit}
+            {unit !== profUnit && <> ({fmtNum(shownTotal)} {unit})</>}
+          </div>
+        </div>
+      )}
+
+      <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <span className="small dim">{unilateral ? t('Target reps (per limb)') : t('Target reps')}</span>
+        <input
+          type="number"
+          className="input"
+          step="1"
+          min="1"
+          aria-label={t('Target reps')}
+          value={repsStr}
+          onChange={e => setRepsStr(e.target.value)}
+        />
+      </label>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+          <label htmlFor="block-target-max-rpe" className="small dim">{t('Max RPE')}</label>
+          <span className="small muted" data-recent-rpes="true">
+            {last3Rpes.length > 0
+              ? `${t('Last 3 Set-1 RPEs')}: ${last3Rpes.map(x => fmtNum(x.rpe)).join(', ')}`
+              : t('Last 3 Set-1 RPEs: none')}
+          </span>
+        </div>
+        <input
+          id="block-target-max-rpe"
+          type="number"
+          className="input"
+          step="0.5"
+          min="5"
+          max="10"
+          aria-label={t('Max RPE')}
+          placeholder={t('None')}
+          value={maxRpeStr}
+          onChange={e => setMaxRpeStr(e.target.value)}
+        />
+        <div className="small dim" data-rpe-ceiling-help="true">{t('counts sets at RPE ≤ this')}</div>
+      </div>
+
+      {preview?.targetE1rm != null && (
+        <div className="small" data-live-e1rm-need="true" style={{ fontWeight: 500 }}>
+          {deltaPct != null
+            ? `${t('needs e1RM (RIR-adjusted)')} ${fmtNum(preview.targetE1rm)} ${unit} · ${deltaPct >= 0 ? '+' : ''}${fmtNum(deltaPct)}% ${t('vs baseline')}`
+            : `${t('needs e1RM (RIR-adjusted)')} ${fmtNum(preview.targetE1rm)} ${unit} · ${t('no baseline yet')}`}
+        </div>
+      )}
+
+      {preview && (
+        <div className="small dim" data-baseline-preview="true">
+          {t('Baseline')} ({t('e1RM (RIR-adjusted)')}): {preview.baseline.e1rm != null ? `${fmtNum(preview.baseline.e1rm)} ${unit}` : '–'}
+          {' '}({baselineSourceLabel(preview.baseline.source)}{preview.baseline.d ? ` · ${preview.baseline.d}` : ''})
+        </div>
+      )}
+
+      <div style={{ borderTop: '1px solid var(--line)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div className="small dim">{t('Baseline override (optional, weight × reps)')}</div>
+        <div className="row" style={{ gap: 6 }}>
+          <input
+            type="number"
+            className="input"
+            step="0.25"
+            min="0"
+            aria-label={t('Baseline weight ({0})', unit)}
+            placeholder={t('Weight ({0})', unit)}
+            value={ovWStr}
+            onChange={e => setOvWStr(e.target.value)}
+          />
+          <input
+            type="number"
+            className="input"
+            step="1"
+            min="1"
+            aria-label={t('Baseline reps')}
+            placeholder={t('Reps')}
+            value={ovRStr}
+            onChange={e => setOvRStr(e.target.value)}
+          />
+          <input
+            type="number"
+            className="input"
+            step="0.5"
+            min="5"
+            max="10"
+            aria-label={t('Baseline RPE')}
+            placeholder={t('RPE')}
+            value={ovRpeStr}
+            onChange={e => setOvRpeStr(e.target.value)}
+          />
+        </div>
+        {overrideE1rm != null && (
+          <div className="small muted" data-override-e1rm="true">
+            {t('Override e1RM (RIR-adjusted)')}: {fmtNum(overrideE1rm)} {unit}
+          </div>
+        )}
+      </div>
+
+      <div className="row" style={{ gap: 8, marginTop: 4 }}>
+        <Button type="button" variant="ghost" onClick={onCancel}>{t('Cancel')}</Button>
+        <Button type="submit" variant="primary" data-save-target="true">{t('Save target')}</Button>
+      </div>
+    </form>
+  )
+}
+
+export function BlocksSheet({ blockId = null, startNew = false, addTarget = false, today = todayISO(), close }) {
+  const S = useStore(s => s.S)
+  const toast = useUI(s => s.toast)
+  const blocks = blocksOf(S)
+
+  const [selectedId, setSelectedId] = useState(() => blockId || blocks[0]?.id || null)
+  const [creating, setCreating] = useState(() => Boolean(startNew || blocks.length === 0))
+  const [editingMeta, setEditingMeta] = useState(false)
+  const [targetForm, setTargetForm] = useState(() => (addTarget ? { mode: 'add', target: null } : null))
+
+  const [draft, setDraft] = useState(() => defaultBlockDraft(blocks.length))
+
+  const selected = blocks.find(b => b.id === selectedId) || blocks[0] || null
+  const evaluated = selected ? evalBlock(S, selected, today) : null
+  const lifecycle = selected ? blockLifecycle(selected, today) : null
+
+  const startCreate = () => {
+    setDraft(defaultBlockDraft(blocks.length))
+    setCreating(true)
+    setEditingMeta(false)
+    setTargetForm(null)
+  }
+
+  const startEditMeta = () => {
+    if (!selected) return
+    setDraft({ name: selected.name, startDate: selected.startDate, endDate: selected.endDate, note: selected.note })
+    setEditingMeta(true)
+    setCreating(false)
+    setTargetForm(null)
+  }
+
+  const saveBlockForm = e => {
+    e?.preventDefault?.()
+    if (!draft.startDate || !draft.endDate || draft.endDate < draft.startDate) {
+      toast(t('End date must be on or after start date.'))
+      return
+    }
+    if (creating) {
+      let created = null
+      update(s => { created = addBlock(s, draft) })
+      if (created) {
+        setSelectedId(created.id)
+        setCreating(false)
+      }
+    } else if (selected) {
+      update(s => { updateBlock(s, selected.id, draft) })
+      setEditingMeta(false)
+    }
+  }
+
+  const saveTarget = payload => {
+    if (!selected) return
+    update(s => { upsertTarget(s, selected.id, payload) })
+    setTargetForm(null)
+  }
+
+  const delTarget = tid => {
+    if (!selected) return
+    update(s => { removeTarget(s, selected.id, tid) })
+  }
+
+  const toggleClose = () => {
+    if (!selected) return
+    if (selected.closedAt) update(s => { reopenBlock(s, selected.id) })
+    else update(s => { closeBlock(s, selected.id, today) })
+  }
+
+  const delBlock = () => {
+    if (!selected) return
+    const next = blocks.find(b => b.id !== selected.id)?.id || null
+    update(s => { deleteBlock(s, selected.id) })
+    setSelectedId(next)
+    if (!next) setCreating(true)
+  }
+
+  return (
+    <div data-blocks-sheet="true" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <h3 style={{ margin: 0 }}>{t('Training blocks')}</h3>
+        {!creating && <Button size="sm" icon="plus" onClick={startCreate}>{t('New block')}</Button>}
+      </div>
+
+      {blocks.length > 0 && !creating && (
+        <div className="chips" style={{ flexWrap: 'wrap', gap: 6 }}>
+          {blocks.map(b => (
+            <button
+              key={b.id}
+              type="button"
+              className={'chip' + (selected?.id === b.id ? ' on' : '')}
+              onClick={() => { setSelectedId(b.id); setEditingMeta(false); setTargetForm(null) }}
+            >
+              {b.name}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {(creating || editingMeta) ? (
+        <form onSubmit={saveBlockForm} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <h4 style={{ margin: 0 }}>{creating ? t('Start a training block') : t('Edit block')}</h4>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span className="small dim">{t('Name')}</span>
+            <input className="input" aria-label={t('Block name')} value={draft.name} onChange={e => setDraft(d => ({ ...d, name: e.target.value }))} />
+          </label>
+          <div className="row" style={{ gap: 8 }}>
+            <label className="grow" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span className="small dim">{t('Start date')}</span>
+              <input type="date" className="input" aria-label={t('Start date')} value={draft.startDate} onChange={e => setDraft(d => ({ ...d, startDate: e.target.value }))} />
+            </label>
+            <label className="grow" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span className="small dim">{t('End date')}</span>
+              <input type="date" className="input" aria-label={t('End date')} value={draft.endDate} onChange={e => setDraft(d => ({ ...d, endDate: e.target.value }))} />
+            </label>
+          </div>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span className="small dim">{t('Note (optional)')}</span>
+            <input className="input" aria-label={t('Block note')} value={draft.note} onChange={e => setDraft(d => ({ ...d, note: e.target.value }))} />
+          </label>
+          <div className="row" style={{ gap: 8 }}>
+            {blocks.length > 0 && (
+              <Button type="button" variant="ghost" onClick={() => { setCreating(false); setEditingMeta(false) }}>{t('Cancel')}</Button>
+            )}
+            <Button type="submit" variant="primary">{creating ? t('Create block') : t('Save block')}</Button>
+          </div>
+        </form>
+      ) : targetForm && selected ? (
+        <TargetEditor
+          S={S}
+          block={selected}
+          initialTarget={targetForm.target}
+          today={today}
+          onSave={saveTarget}
+          onCancel={() => setTargetForm(null)}
+        />
+      ) : selected && evaluated ? (
+        <>
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <div>
+              <div className="tt">{selected.name}</div>
+              <div className="small dim">
+                {selected.startDate} – {selected.endDate} · {lifecycleLabel(lifecycle)}
+              </div>
+              {selected.note && <div className="small muted">{selected.note}</div>}
+            </div>
+            <div className="row" style={{ gap: 4 }}>
+              <button type="button" className="iconbtn" aria-label={t('Edit block')} onClick={startEditMeta}>
+                <Icon name="pencil" />
+              </button>
+              <button type="button" className="iconbtn" aria-label={t('Delete block')} onClick={delBlock}>
+                <Icon name="trash" />
+              </button>
+            </div>
+          </div>
+
+          {evaluated.targets.length > 0 ? (
+            <div className="list">
+              {evaluated.targets.map(r => {
+                const name = blockExerciseName(S, r.target.exId)
+                const baseSrc = baselineSourceLabel(r.baseline.source)
+                const baseDate = r.baseline.d ? ` · ${r.baseline.d}` : ''
+                return (
+                  <div key={r.target.id} className="lrow" style={{ gap: 8, alignItems: 'flex-start' }}>
+                    <div className="grow" style={{ minWidth: 0 }}>
+                      <div className="row" style={{ gap: 6, alignItems: 'baseline' }}>
+                        <span className="tt">{name}</span>
+                        <span className="small" style={{ color: statusTint(r.status), fontWeight: 600 }}>
+                          {statusLabel(r.status)}
+                        </span>
+                      </div>
+                      <div className="small muted">
+                        {fmtNum(r.targetW)} {r.unit} × {r.target.targetReps}
+                        {r.target.maxRpe != null && <> · RPE ≤ {fmtNum(r.target.maxRpe)}</>}
+                        {r.targetE1rm != null && <> · {t('e1RM (RIR-adjusted)')}: {fmtNum(r.targetE1rm)} {r.unit}</>}
+                      </div>
+                      <div className="small dim">
+                        {t('Baseline')}: {r.baseline.e1rm != null ? `${fmtNum(r.baseline.e1rm)} ${r.unit}` : '–'} ({baseSrc}{baseDate})
+                      </div>
+                    </div>
+                    <button type="button" className="iconbtn" aria-label={t('Edit {0}', name)} onClick={() => setTargetForm({ mode: 'edit', target: r.target })}>
+                      <Icon name="pencil" />
+                    </button>
+                    <button type="button" className="iconbtn" aria-label={t('Remove {0}', name)} onClick={() => delTarget(r.target.id)}>
+                      <Icon name="trash" />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="empty">{t('No lift targets yet.')}</div>
+          )}
+
+          {/* Always allow adding targets to upcoming or already-started active blocks. */}
+          {lifecycle !== 'closed' && (
+            <Button icon="plus" data-add-target="true" onClick={() => setTargetForm({ mode: 'add', target: null })}>
+              {t('Add target')}
+            </Button>
+          )}
+
+          <div className="row" style={{ gap: 8 }}>
+            <Button variant="ghost" onClick={toggleClose}>
+              {selected.closedAt ? t('Reopen block') : t('Close block')}
+            </Button>
+            <Button variant="primary" onClick={close}>{t('Done')}</Button>
+          </div>
+        </>
+      ) : null}
+    </div>
+  )
+}
+
+export const openBlocksSheet = (opts = {}) =>
+  useUI.getState().openSheet(close => <BlocksSheet {...opts} close={close} />)

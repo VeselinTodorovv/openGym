@@ -43,6 +43,7 @@ import { MeasurementsCard } from '../components/MeasurementsCard.jsx'
 import { isOn } from '../lib/modules.js'
 import { Arranged, CustomizeLink } from '../components/PageLayout.jsx'
 import GymPill from '../components/GymPill.jsx'
+import BlocksCard from '../components/BlocksCard.jsx'
 
 // Home = what to do now + a quick glance. Deep charts & history live in Stats.
 export default function Home() {
@@ -293,6 +294,7 @@ export default function Home() {
       { id: 'deload', node: <DeloadCard S={S} /> },
       // This month's three challenges and how far you are (lib/challenges.js).
       { id: 'challenges', node: <ChallengesCard S={S} /> },
+      { id: 'blocks', node: <BlocksCard S={S} /> },
       // Jump to the gym check-in cards (QR membership codes). Shown here as a quick tap on
       // arrival at the gym; folds away per user via the "Gym check-in" switch in Settings.
       { id: 'checkin', node: on('checkin') && (

@@ -16,6 +16,7 @@ import {
   evalBlock,
   activeOrUpcomingBlock,
   workoutBlockHits,
+  recentTopSetRpes,
   baselineOverrideE1rm,
 } from './blocks.js'
 import { estimate1RM } from './onerm.ts'
@@ -673,6 +674,26 @@ describe('malformed S.forkBlocks tolerance, CRUD, workoutBlockHits, and backup r
     expect(workoutBlockHits(S, w1)).toHaveLength(1)
     expect(workoutBlockHits(S, w1)[0].result.hit.workoutId).toBe('w1')
     expect(workoutBlockHits(S, w2)).toEqual([])
+  })
+
+  it('recentTopSetRpes returns up to 3 most-recent rated top-set RPEs (newest first)', () => {
+    const S = mkState({
+      workouts: [
+        mkWorkout('w1', '2026-12-01', BENCH, [{ w: 80, r: 6, rpe: 8, done: true }]),
+        mkWorkout('w2', '2026-12-05', BENCH, [{ w: 82.5, r: 6, rpe: 8.5, done: true }]),
+        mkWorkout('w3', '2026-12-10', BENCH, [{ w: 85, r: 6, done: true }]), // unrated skipped
+        mkWorkout('w4', '2026-12-15', BENCH, [
+          { w: 40, r: 8, done: true }, // lighter ramp-up skipped
+          { w: 85, r: 6, rpe: 9, done: true },
+        ]),
+        mkWorkout('w5', '2026-12-20', BENCH, [{ w: 87.5, r: 6, rpe: 9.5, done: true }]),
+      ],
+    })
+    expect(recentTopSetRpes(S, BENCH)).toEqual([
+      { d: '2026-12-20', rpe: 9.5 },
+      { d: '2026-12-15', rpe: 9 },
+      { d: '2026-12-05', rpe: 8.5 },
+    ])
   })
 
   it('round-trips S.forkBlocks through JSON and zip backup without backup-sane.js changes', async () => {
