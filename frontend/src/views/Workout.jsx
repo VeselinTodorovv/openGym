@@ -1147,6 +1147,7 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
       {ex.eq && <span className="tag">{capFirst(t(ex.eq))}</span>}
       {best > 0 && <span className="tag nocap">{t('Best:')} {fmtWeight(best, S.unit)}</span>}
       {splitTag && <span className="tag nocap"><Icon name="mapPin" />{splitTag}</span>}
+      {entry.gymSwapFrom && !entry.manualSwapFrom && EXIDX[entry.gymSwapFrom] && <span className="tag nocap"><Icon name="swap" />{t('In place of {0}', exerciseNameText(EXIDX[entry.gymSwapFrom]))}</span>}
     </div>
     {/* Three notes can apply to one exercise and they are not interchangeable, so each keeps its
         own line and its own icon: the plan's instruction (cfg.note, from the routine), the

@@ -1548,3 +1548,65 @@ describe('seam checks: #1705, bridged rpt, and logged gym-swapped replacement', 
     expect(host.querySelector('[data-sheets] [data-update-routine]')).toBeNull()
   })
 })
+
+describe('Workout card gymSwapFrom cue', () => {
+  const renderCard = (entryOver, workoutView = 'list') => {
+    const r = {
+      id: 'r1', name: 'LEGS', prog: 'off',
+      ex: [{ id: HACK, sets: 2, reps: 8, weight: 100 }],
+    }
+    seedState({
+      weighIn: false,
+      routines: [r],
+      equipProfiles: [
+        { id: 'g1', name: 'Main' },
+        { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT } },
+      ],
+      activeEquipId: 'g2',
+      active: {
+        id: 'w-cue', d: '2026-12-26', start: Date.now() - 60000, cur: 0,
+        routineIds: ['r1'], routineId: 'r1', name: 'LEGS', workoutView,
+        gym: { id: 'g2', name: 'Gym B' },
+        entries: [{
+          id: LEG_EXT, rid: 'r1',
+          target: { id: LEG_EXT, sets: 2, reps: 8, weight: 50 },
+          plan: { policy: 'off', kind: 'off' },
+          sets: [{ w: 50, r: 8, done: false }],
+          ...entryOver,
+        }],
+      },
+    })
+    mount(<MemoryRouter><Workout /></MemoryRouter>)
+  }
+
+  afterEach(() => {
+    useUI.getState().stopRest()
+  })
+
+  it('shows "In place of {0}" in the non-dense tag row for gymSwapFrom entries', () => {
+    renderCard({ gymSwapFrom: HACK }, 'list')
+    const tags = [...host.querySelectorAll('.tag')].map(el => el.textContent.trim())
+    expect(tags.some(txt => txt === 'In place of Sled Hack Squat')).toBe(true)
+  })
+
+  it('does not show the cue for manual swaps without gymSwapFrom', () => {
+    renderCard({ manualSwapFrom: HACK }, 'list')
+    expect(host.textContent).not.toContain('In place of')
+  })
+
+  it('does not show the cue when manualSwapFrom is also set alongside gymSwapFrom', () => {
+    renderCard({ gymSwapFrom: HACK, manualSwapFrom: HACK }, 'list')
+    expect(host.textContent).not.toContain('In place of')
+  })
+
+  it('does not show the cue in compact (dense) view', () => {
+    renderCard({ gymSwapFrom: HACK }, 'compact')
+    expect(host.textContent).not.toContain('In place of')
+  })
+
+  it('does not show the cue when gymSwapFrom points to an unknown exercise id', () => {
+    renderCard({ gymSwapFrom: 'nonexistent-id' }, 'list')
+    expect(host.textContent).not.toContain('In place of')
+    expect(host.textContent).not.toContain('Unknown exercise')
+  })
+})
