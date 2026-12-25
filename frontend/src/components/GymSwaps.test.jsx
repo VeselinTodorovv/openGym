@@ -9,10 +9,11 @@ import { withDumbbells } from '../lib/dumbbells.ts'
 import { stampChange, highestStamp, mergeStates } from '../lib/sync-merge.ts'
 import { useUI } from '../store/useUI.js'
 import GymPill from './GymPill.jsx'
-import { GymSwapsSheet, formatSwapCollision } from './GymSwapsSheet.jsx'
+import { GymSwapsSheet, formatSwapCollision, routineSwapSources } from './GymSwapsSheet.jsx'
+import { registerCustom } from '../lib/exercises.ts'
 import Home from '../views/Home.jsx'
 import Workout from '../views/Workout.jsx'
-import { swapCollisionReason, reResolveWorkoutForGym } from '../lib/gym-swaps.js'
+import { swapCollisionReason, resolveGymSlot, resolveRoutineSlots, reResolveWorkoutForGym } from '../lib/gym-swaps.js'
 import { buildCombinedEntries } from '../lib/session-merge.js'
 import { finishWorkoutNow, swapActiveWorkoutToBackup } from '../sheets.jsx'
 import { leftoversOf } from '../lib/leftovers.js'
@@ -791,6 +792,303 @@ describe('GymSwapsSheet', () => {
     click(validBtn)
     expect(useStore.getState().S.equipProfiles[1].swaps).toEqual({ [HACK]: LEG_EXT })
     expect(useUI.getState().sheets).toHaveLength(0)
+  })
+
+  it('edits an existing swap row in-place without deleting or touching other swaps, and keeps delete separate', () => {
+    const rLegs = { id: 'r1', name: 'LEGS', ex: [{ id: HACK, sets: 3, reps: 8 }, { id: ONE_LEG_EXT, sets: 3, reps: 12 }] }
+    seedState({
+      routines: [rLegs],
+      equipProfiles: [
+        { id: 'g1', name: 'Main' },
+        { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT, [BB_CURL]: EZ_CURL } },
+      ],
+      activeEquipId: 'g2',
+    })
+
+    mount(<><GymSwapsSheet gymId="g2" close={() => {}} /><SheetHost /></>)
+    const sheetsHost = () => host.querySelector('[data-sheets]')
+    const swapRowBtn = title => [...host.querySelectorAll('button.item-open')]
+      .filter(el => !el.closest('[data-sheets]'))
+      .find(el => el.querySelector('.tt')?.textContent?.trim().toLowerCase() === title)
+    const pickButtonByTitle = title => [...sheetsHost().querySelectorAll('button.item-open')]
+      .find(el => el.querySelector('.tt')?.textContent?.trim().toLowerCase() === title)
+
+    // Tap existing swap row -> opens "Replace with" picker -> pick EZ_CURL -> updates in place
+    const hackRow = swapRowBtn('sled hack squat')
+    expect(hackRow).toBeTruthy()
+    click(hackRow)
+    expect(sheetsHost().textContent).toContain('Replace with')
+
+    const search = sheetsHost().querySelector('input')
+    expect(search).toBeTruthy()
+    setInputValue(search, 'ez barbell curl')
+    const ezBtn = pickButtonByTitle('ez barbell curl')
+    expect(ezBtn).toBeTruthy()
+    click(ezBtn)
+
+    expect(useStore.getState().S.equipProfiles[1].swaps).toEqual({ [HACK]: EZ_CURL, [BB_CURL]: EZ_CURL })
+    expect(useUI.getState().sheets).toHaveLength(0)
+    expect(swapRowBtn('sled hack squat').querySelector('.ss')?.textContent?.toLowerCase()).toContain('ez barbell curl')
+
+    // Delete button removes only that swap and does NOT open a sheet
+    const removeBtn = host.querySelector('button[aria-label*="hack squat" i]')
+    expect(removeBtn).toBeTruthy()
+    click(removeBtn)
+    expect(useUI.getState().sheets).toHaveLength(0)
+    expect(useStore.getState().S.equipProfiles[1].swaps).toEqual({ [BB_CURL]: EZ_CURL })
+  })
+
+  it('closes cleanly on no-op edit when picking the same replacement', () => {
+    const rLegs = { id: 'r1', name: 'LEGS', ex: [{ id: HACK, sets: 3, reps: 8 }] }
+    seedState({
+      routines: [rLegs],
+      equipProfiles: [
+        { id: 'g1', name: 'Main' },
+        { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT } },
+      ],
+      activeEquipId: 'g2',
+    })
+
+    mount(<><GymSwapsSheet gymId="g2" close={() => {}} /><SheetHost /></>)
+    const sheetsHost = () => host.querySelector('[data-sheets]')
+    const hackRow = [...host.querySelectorAll('button.item-open')]
+      .filter(el => !el.closest('[data-sheets]'))
+      .find(el => el.querySelector('.tt')?.textContent?.trim().toLowerCase() === 'sled hack squat')
+    expect(hackRow).toBeTruthy()
+    click(hackRow)
+
+    const search = sheetsHost().querySelector('input')
+    setInputValue(search, 'lever leg extension (plate loaded)')
+    const sameTarget = [...sheetsHost().querySelectorAll('button.item-open')]
+      .find(el => el.querySelector('.tt')?.textContent?.trim().toLowerCase() === 'lever leg extension (plate loaded)')
+    expect(sameTarget).toBeTruthy()
+    click(sameTarget)
+
+    expect(useUI.getState().sheets).toHaveLength(0)
+    expect(useUI.getState().toastMsg).toBe('')
+    expect(useStore.getState().S.equipProfiles[1].swaps).toEqual({ [HACK]: LEG_EXT })
+  })
+
+  it('enforces collision guards (in-routine, swap-collision, mode, same) when editing an existing swap', () => {
+    const rLegs = { id: 'r1', name: 'LEGS', ex: [{ id: HACK, sets: 3, reps: 8 }, { id: ONE_LEG_EXT, sets: 3, reps: 12 }] }
+    seedState({
+      routines: [rLegs],
+      equipProfiles: [
+        { id: 'g1', name: 'Main' },
+        { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT, [ONE_LEG_EXT]: EZ_CURL } },
+      ],
+      activeEquipId: 'g2',
+    })
+
+    mount(<><GymSwapsSheet gymId="g2" close={() => {}} /><SheetHost /></>)
+    const sheetsHost = () => host.querySelector('[data-sheets]')
+    const hackRow = [...host.querySelectorAll('button.item-open')]
+      .filter(el => !el.closest('[data-sheets]'))
+      .find(el => el.querySelector('.tt')?.textContent?.trim().toLowerCase() === 'sled hack squat')
+    expect(hackRow).toBeTruthy()
+    click(hackRow)
+
+    const pickButtonByTitle = title => [...sheetsHost().querySelectorAll('button.item-open')]
+      .find(el => el.querySelector('.tt')?.textContent?.trim().toLowerCase() === title)
+    const search = sheetsHost().querySelector('input')
+
+    // same: source exercise excluded from "Replace with", guard still reports 'same'
+    setInputValue(search, 'sled hack squat')
+    expect(pickButtonByTitle('sled hack squat')).toBeUndefined()
+    expect(swapCollisionReason(useStore.getState().S, 'g2', HACK, HACK)).toEqual({ kind: 'same' })
+
+    // in-routine: ONE_LEG_EXT is already in LEGS
+    setInputValue(search, 'lever one leg extension')
+    click(pickButtonByTitle('lever one leg extension'))
+    expect(useUI.getState().toastMsg).toMatch(/is already in LEGS\./)
+    expect(useUI.getState().sheets).toHaveLength(1)
+    expect(useStore.getState().S.equipProfiles[1].swaps[HACK]).toBe(LEG_EXT)
+
+    // swap-collision: EZ_CURL is already targeted by ONE_LEG_EXT in LEGS
+    setInputValue(search, 'ez barbell curl')
+    click(pickButtonByTitle('ez barbell curl'))
+    expect(useUI.getState().toastMsg).toMatch(/is already swapped into LEGS from/i)
+    expect(useUI.getState().sheets).toHaveLength(1)
+    expect(useStore.getState().S.equipProfiles[1].swaps[HACK]).toBe(LEG_EXT)
+
+    // mode: cardio cannot replace strength
+    setInputValue(search, 'rowing (with rowing machine)')
+    click(pickButtonByTitle('rowing (with rowing machine)'))
+    expect(useUI.getState().toastMsg).toBe('Cardio and strength exercises cannot be swapped.')
+    expect(useUI.getState().sheets).toHaveLength(1)
+    expect(useStore.getState().S.equipProfiles[1].swaps[HACK]).toBe(LEG_EXT)
+  })
+
+  it('keeps swap edits one-hop and never creates or mutates chained entries (Option A)', () => {
+    const rLegs = { id: 'r1', name: 'LEGS', ex: [{ id: HACK, sets: 3, reps: 8 }] }
+    seedState({
+      routines: [rLegs],
+      equipProfiles: [
+        { id: 'g1', name: 'Main' },
+        { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT } },
+      ],
+      activeEquipId: 'g2',
+    })
+
+    mount(<><GymSwapsSheet gymId="g2" close={() => {}} /><SheetHost /></>)
+    const sheetsHost = () => host.querySelector('[data-sheets]')
+    const swapRowBtn = title => [...host.querySelectorAll('button.item-open')]
+      .filter(el => !el.closest('[data-sheets]'))
+      .find(el => el.querySelector('.tt')?.textContent?.trim().toLowerCase() === title)
+    const pickButtonByTitle = title => [...sheetsHost().querySelectorAll('button.item-open')]
+      .find(el => el.querySelector('.tt')?.textContent?.trim().toLowerCase() === title)
+
+    // Editing HACK -> LEG_EXT to EZ_CURL rewrites HACK only (never creates LEG_EXT -> EZ_CURL)
+    click(swapRowBtn('sled hack squat'))
+    setInputValue(sheetsHost().querySelector('input'), 'ez barbell curl')
+    click(pickButtonByTitle('ez barbell curl'))
+    expect(useStore.getState().S.equipProfiles[1].swaps).toEqual({ [HACK]: EZ_CURL })
+    expect(Object.keys(useStore.getState().S.equipProfiles[1].swaps)).toEqual([HACK])
+
+    // When a pre-existing two-hop map { HACK: LEG_EXT, LEG_EXT: EZ_CURL } exists, resolution stays one-hop
+    // and editing HACK -> LEG_EXT to BB_CURL leaves LEG_EXT -> EZ_CURL untouched
+    act(() => {
+      seedState({
+        routines: [rLegs],
+        equipProfiles: [
+          { id: 'g1', name: 'Main' },
+          { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT, [LEG_EXT]: EZ_CURL } },
+        ],
+        activeEquipId: 'g2',
+      })
+    })
+    const stBefore = useStore.getState().S
+    expect(resolveGymSlot(rLegs.ex[0], stBefore.equipProfiles[1], stBefore, rLegs).cfg.id).toBe(LEG_EXT)
+    expect(resolveRoutineSlots(stBefore, rLegs)[0].cfg.id).toBe(LEG_EXT)
+
+    click(swapRowBtn('sled hack squat'))
+    setInputValue(sheetsHost().querySelector('input'), 'barbell curl')
+    click(pickButtonByTitle('barbell curl'))
+    const stAfter = useStore.getState().S
+    expect(stAfter.equipProfiles[1].swaps).toEqual({ [HACK]: BB_CURL, [LEG_EXT]: EZ_CURL })
+    expect(resolveGymSlot(rLegs.ex[0], stAfter.equipProfiles[1], stAfter, rLegs).cfg.id).toBe(BB_CURL)
+  })
+
+  it('lists unswapped routine exercises first in Exercise to replace, independent of gym equipment, and shows rest on search', () => {
+    const cust = { id: 'cust-1', n: 'Cable Face Pull Custom', bp: 'shoulders', tg: 'delts', eq: 'cable', custom: true, sm: [], st: [] }
+    registerCustom([cust])
+    try {
+      const r1 = { id: 'r1', name: 'R1', ex: [{ id: HACK, sets: 3, reps: 8 }, { id: ONE_LEG_EXT, sets: 3, reps: 12 }, { id: cust.id, sets: 3, reps: 15 }] }
+      const r2 = { id: 'r2', name: 'R2', ex: [{ id: ONE_LEG_EXT, sets: 3, reps: 12 }, { id: BB_CURL, sets: 3, reps: 10 }] }
+      seedState({
+        routines: [r1, r2],
+        customEx: [cust],
+        equipFilterOn: true,
+        equipProfiles: [
+          { id: 'g1', name: 'Main', swaps: { [BB_CURL]: EZ_CURL } },
+          { id: 'g2', name: 'Gym B', equipment: ['body weight'], swaps: { [HACK]: LEG_EXT } },
+        ],
+        activeEquipId: 'g2',
+      })
+
+      mount(<><GymSwapsSheet gymId="g2" close={() => {}} /><SheetHost /></>)
+      const addBtn = [...host.querySelectorAll('button')].find(b => b.textContent.includes('Add swap'))
+      click(addBtn)
+
+      const sheetsHost = () => host.querySelector('[data-sheets]')
+      const headings = () => [...sheetsHost().querySelectorAll('h4.sec')].map(h => h.textContent.trim())
+      const titles = () => [...sheetsHost().querySelectorAll('button.item-open .tt')].map(el => el.textContent.trim().toLowerCase())
+      const pickButtonByTitle = title => [...sheetsHost().querySelectorAll('button.item-open')]
+        .find(el => el.querySelector('.tt')?.textContent?.trim().toLowerCase() === title)
+
+      // Blank search: routine exercises only, first-seen order, deduplicated, g2-swapped excluded, g1-swapped included
+      expect(headings()).toEqual(['In your routines'])
+      expect(titles()).toEqual(['lever one leg extension', 'cable face pull custom', 'barbell curl'])
+      expect(sheetsHost().textContent).toContain('Search above to pick any exercise.')
+
+      // Search matching routine + non-routine: routine match first, non-routine below under "All other exercises"
+      const search = sheetsHost().querySelector('input')
+      setInputValue(search, 'curl')
+      expect(headings()).toEqual(['In your routines', 'All other exercises'])
+      const curlTitles = titles()
+      expect(curlTitles.indexOf('barbell curl')).toBe(0)
+      expect(curlTitles.indexOf('ez barbell curl')).toBeGreaterThan(0)
+
+      // Search matching only non-routine: "All exercises", ignores gym equipment filter
+      setInputValue(search, 'ez barbell curl')
+      expect(headings()).toEqual(['All exercises'])
+      expect(pickButtonByTitle('ez barbell curl')).toBeTruthy()
+
+      // Already swapped at g2 stays excluded on search
+      setInputValue(search, 'sled hack squat')
+      expect(pickButtonByTitle('sled hack squat')).toBeUndefined()
+
+      // Zero hits
+      setInputValue(search, 'zzznomatchzzz')
+      expect(sheetsHost().textContent).toContain('No match')
+
+      // Selecting a search result opens "Replace with"
+      setInputValue(search, 'ez barbell curl')
+      click(pickButtonByTitle('ez barbell curl'))
+      expect(sheetsHost().textContent).toContain('Replace with')
+    } finally {
+      registerCustom([])
+    }
+  })
+
+  it('shows search hint when no unswapped routine exercises remain and still searches full catalogue', () => {
+    const r1 = { id: 'r1', name: 'R1', ex: [{ id: HACK, sets: 3, reps: 8 }] }
+    seedState({
+      routines: [r1],
+      equipProfiles: [
+        { id: 'g1', name: 'Main' },
+        { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT } },
+      ],
+      activeEquipId: 'g2',
+    })
+
+    mount(<><GymSwapsSheet gymId="g2" close={() => {}} /><SheetHost /></>)
+    click([...host.querySelectorAll('button')].find(b => b.textContent.includes('Add swap')))
+    const sheetsHost = () => host.querySelector('[data-sheets]')
+    expect(sheetsHost().querySelectorAll('button.item-open')).toHaveLength(0)
+    expect(sheetsHost().textContent).toContain('Search above to pick any exercise.')
+
+    setInputValue(sheetsHost().querySelector('input'), 'ez barbell curl')
+    expect([...sheetsHost().querySelectorAll('h4.sec')].map(h => h.textContent.trim())).toEqual(['All exercises'])
+    expect([...sheetsHost().querySelectorAll('button.item-open .tt')].some(el => el.textContent.trim().toLowerCase() === 'ez barbell curl')).toBe(true)
+
+    setInputValue(sheetsHost().querySelector('input'), 'zzznomatchzzz')
+    expect(sheetsHost().textContent).toContain('No match')
+  })
+
+  it('handles malformed routines, customEx, prototype keys, and merged-away exercises safely', () => {
+    const gym = { id: 'g2', name: 'Gym B', swaps: { [BB_CURL]: EZ_CURL } }
+    for (const routines of [undefined, null, 'bad']) {
+      expect(() => routineSwapSources({ routines, customEx: null }, gym)).not.toThrow()
+      expect(routineSwapSources({ routines, customEx: null }, gym).routineEx).toEqual([])
+    }
+
+    const malformed = {
+      routines: [
+        null,
+        42,
+        {},
+        { ex: null },
+        { ex: 'bad' },
+        {
+          id: 'r1',
+          ex: [null, {}, { id: '' }, { id: 123 }, { id: 'nonexistent-id' }, { id: 'toString' }, { id: HACK }, { id: ONE_LEG_EXT }, { id: BB_CURL }],
+        },
+      ],
+      customEx: [null, {}, { id: '' }],
+      exMerged: { [HACK]: { into: LEG_EXT } },
+      equipProfiles: [{ id: 'g1', name: 'Main' }, gym],
+      activeEquipId: 'g2',
+    }
+    const { routineEx, otherEx } = routineSwapSources(malformed, gym)
+    expect(routineEx.map(e => e.id)).toEqual([ONE_LEG_EXT])
+    expect(otherEx.some(e => e.id === HACK || e.id === ONE_LEG_EXT || e.id === BB_CURL)).toBe(false)
+
+    seedState(malformed)
+    mount(<><GymSwapsSheet gymId="g2" close={() => {}} /><SheetHost /></>)
+    expect(() => click([...host.querySelectorAll('button')].find(b => b.textContent.includes('Add swap')))).not.toThrow()
+    const sheetsHost = host.querySelector('[data-sheets]')
+    expect([...sheetsHost.querySelectorAll('button.item-open .tt')].map(el => el.textContent.trim().toLowerCase())).toEqual(['lever one leg extension'])
   })
 
   it('suppresses #1705 Different from offer on FinishSummary after accepting a manual swap in SaveGymSwapsSheet', () => {
