@@ -2,8 +2,11 @@
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { useStore } from '../store/useStore.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEF, useStore } from '../store/useStore.js'
+import { syncGymInventory, switchGym } from '../lib/gym-inventory.ts'
+import { withDumbbells } from '../lib/dumbbells.ts'
+import { stampChange, highestStamp, mergeStates } from '../lib/sync-merge.ts'
 import { useUI } from '../store/useUI.js'
 import GymPill from './GymPill.jsx'
 import { GymSwapsSheet, formatSwapCollision } from './GymSwapsSheet.jsx'
@@ -1012,5 +1015,238 @@ describe('mid-workout gym switch confirm path (prevGymId)', () => {
     expect(active.entries.map(e => e.id)).toEqual([HACK, BB_CURL])
     expect(active.entries[0].gymSwapFrom).toBeUndefined()
     expect(active.entries[1].gymSwapFrom).toBeUndefined()
+  })
+
+  it('askSwitchActiveGym preserves #1723 _l and barsAt markers across slow-clock mergeStates', () => {
+    const clone = v => JSON.parse(JSON.stringify(v))
+    const bars = w => ({ kg: { barbell: w } })
+    const gym = (S, id) => S.equipProfiles.find(p => p.id === id)
+    const change = (prev, fn, wall) => {
+      const S = clone(prev)
+      const now = Math.max(wall, highestStamp(prev) + 1)
+      fn(S)
+      syncGymInventory(S, prev, now)
+      S._ts = stampChange(prev, S, now)
+      return S
+    }
+
+    const rLegs = {
+      id: 'r1', name: 'LEGS', prog: 'off',
+      ex: [
+        { id: HACK, sets: 2, reps: 8, weight: 100 },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+      ],
+    }
+    let shared = syncGymInventory({
+      ...clone(DEF), unit: 'kg', _ts: 100,
+      routines: [rLegs],
+      dumbbells: { kg: { weights: [5, 10, 15, 20], _ts: 51 } },
+      barDefaults: bars(20),
+      equipProfiles: [
+        { id: 'home', name: 'Home gym', equipment: ['dumbbell', 'barbell'], accV: 2, _ts: 10 },
+        { id: 'big', name: 'Big gym', equipment: ['dumbbell', 'barbell'], accV: 2, swaps: { [HACK]: LEG_EXT }, _ts: 11 },
+      ],
+      activeEquipId: 'home',
+    }, null, 1000)
+    shared._ts = stampChange(null, shared, 1000)
+    shared = change(shared, s => { switchGym(s, 'big', 2000) }, 2000)
+    shared = change(shared, s => {
+      s.dumbbells = withDumbbells(s, [10, 20, 30], 2001)
+      s.barDefaults = bars(15)
+    }, 2001)
+    shared = change(shared, s => { switchGym(s, 'home', 2100) }, 2100)
+
+    let there = change(shared, s => { switchGym(s, 'big', 3000) }, 3000)
+    there = change(there, s => {
+      s.dumbbells = withDumbbells(s, [10, 20, 30, 40], 3001)
+      s.barDefaults = bars(10)
+    }, 3001)
+
+    const local = change(shared, s => { s.restSec = (s.restSec || 60) + 1 }, 4000)
+    const built = buildCombinedEntries(local, ['r1'])
+    local.active = {
+      id: 'w-1723', d: '2026-12-25', start: 5000, cur: 0,
+      routineIds: ['r1'], routineId: 'r1', name: 'LEGS',
+      gym: { id: 'home', name: 'Home gym' }, entries: built.entries,
+    }
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(1000)
+      act(() => { useStore.setState({ S: clone(local), user: null, ready: true }) })
+      mount(<><GymPill /><SheetHost /></>)
+      click(host.querySelector('button[aria-label="Gym: Home gym"]'))
+      clickButtonByText(host.querySelector('[data-sheets]'), 'Big gym')
+      clickButtonByText(host.querySelector('[data-sheets]'), 'Switch')
+
+      const A = useStore.getState().S
+      expect(A.activeEquipId).toBe('big')
+      expect(A.active.entries[0].id).toBe(LEG_EXT)
+      expect(A.active.entries[0].gymSwapFrom).toBe(HACK)
+      expect(A.dumbbells.kg._l).toEqual([A.dumbbells.kg._ts, 2001, 'big'])
+      expect(A.barsAt).toEqual([A.edited.barDefaults, 2001, 'big'])
+
+      for (const merged of [mergeStates(A, there), mergeStates(there, A)]) {
+        useStore.setState({ S: Object.assign(clone(DEF), clone(merged)), user: null, ready: true })
+        useStore.getState().update(s => { s.restSec = (s.restSec || 60) + 1 })
+        const after = useStore.getState().S
+        expect(after.dumbbells.kg.weights).toEqual([10, 20, 30, 40])
+        expect(gym(after, 'big').dumbbells.kg.weights).toEqual([10, 20, 30, 40])
+        expect(after.barDefaults).toEqual(bars(10))
+        expect(gym(after, 'big').barDefaults).toEqual(bars(10))
+        expect(gym(after, 'home').barDefaults).toEqual(bars(20))
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('seam checks: #1705, bridged rpt, and logged gym-swapped replacement', () => {
+  it('pure gym swap through buildCombinedEntries + finishWorkoutNow shows no #1705 offer', () => {
+    const r = {
+      id: 'r1', name: 'LEGS', prog: 'off',
+      ex: [
+        { id: HACK, sets: 2, reps: 8, weight: 100 },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+      ],
+    }
+    const base = {
+      unit: 'kg', workouts: [], routines: [r], customEx: [], bodyweight: [], measurements: [],
+      week: {}, dayPlan: {}, queue: null, restSec: 90, exNotes: {}, favEx: [], gymCards: [],
+      equipProfiles: [{ id: 'g1', name: 'Main' }, { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT } }],
+      activeEquipId: 'g2', exWeights: {}, barWeights: {},
+    }
+    const built = buildCombinedEntries(base, ['r1'])
+    expect(built.entries[0].id).toBe(LEG_EXT)
+    expect(built.entries[0].gymSwapFrom).toBe(HACK)
+    built.entries[0].sets.push({ w: 70, r: 10, done: false })
+
+    act(() => {
+      seedState({
+        ...base,
+        active: {
+          id: 'w-pure-gym-swap', d: '2026-12-25', start: Date.now() - 60000, cur: 0,
+          routineIds: ['r1'], routineId: 'r1', name: 'LEGS',
+          gym: { id: 'g2', name: 'Gym B' }, entries: built.entries,
+        },
+      })
+    })
+    mount(<SheetHost />)
+    act(() => {
+      useStore.getState().update(s => {
+        s.active.entries[0].sets.forEach(row => { row.w = 70; row.r = 10; row.weightOrigin = 'manual'; row.done = true })
+        s.active.entries[1].sets.forEach(row => { row.w = 30; row.r = 10; row.done = true })
+      })
+      finishWorkoutNow({ end: Date.now() })
+    })
+    expect(host.textContent).not.toContain('Save swaps for')
+    expect(host.textContent).toContain('Workout complete!')
+    expect(host.querySelector('[data-sheets] [data-update-routine]')).toBeNull()
+  })
+
+  it('bridged rpt Set 1 pushed above rep range shows no #1705 reps changed offer', () => {
+    const r = {
+      id: 'r1', name: 'ARMS',
+      ex: [{ id: BB_CURL, sets: 3, repsMin: 8, reps: 10, weight: 20, prog: 'rpt', inc: 5 }],
+    }
+    const prior = {
+      id: 'w-prev-rpt', d: '2026-12-20', start: Date.now() - 5 * 86400000, end: Date.now() - 5 * 86400000 + 1800000,
+      routineIds: ['r1'], routineId: 'r1', name: 'ARMS',
+      entries: [{
+        id: BB_CURL, rid: 'r1',
+        target: { sets: 3, reps: 10, repsMin: 8, weight: 20, prog: 'rpt', rpt: { rirs: [2, 1, 0], repsMin: 8, reps: 10 } },
+        planned: { sets: 3, reps: 10, repsMin: 8, weight: 20 },
+        sets: [
+          { w: 20, r: 10, rpe: 9, done: true },
+          { w: 20, r: 10, rpe: 9, done: true },
+          { w: 20, r: 9, rpe: 10, done: true },
+        ],
+      }],
+    }
+    const base = {
+      unit: 'kg', effort: 'rpe', workouts: [prior], routines: [r], customEx: [], bodyweight: [], measurements: [],
+      week: {}, dayPlan: {}, queue: null, restSec: 90, exNotes: {}, favEx: [], gymCards: [],
+      equipProfiles: [], activeEquipId: null, exWeights: {}, barWeights: {},
+    }
+    const built = buildCombinedEntries(base, ['r1'])
+    expect(built.entries[0].target.reps).toBe(11)
+    expect(built.entries[0].planned.reps).toBe(10)
+    expect(built.entries[0].planned.repsMin).toBe(8)
+    expect(built.entries[0].sets[0].r).toBe(11)
+    expect(built.entries[0].sets[1].r).toBe(10)
+
+    act(() => {
+      seedState({
+        ...base,
+        active: {
+          id: 'w-bridged-rpt', d: '2026-12-25', start: Date.now() - 60000, cur: 0,
+          routineIds: ['r1'], routineId: 'r1', name: 'ARMS',
+          entries: built.entries,
+        },
+      })
+    })
+    mount(<SheetHost />)
+    act(() => {
+      useStore.getState().update(s => {
+        s.active.entries[0].sets[0] = { w: 20, r: 11, rpe: 9, done: true }
+        s.active.entries[0].sets[1] = { w: 20, r: 10, rpe: 9, done: true }
+        s.active.entries[0].sets[2] = { w: 20, r: 9, rpe: 10, done: true }
+      })
+      finishWorkoutNow({ end: Date.now() })
+    })
+    expect(host.textContent).toContain('Workout complete!')
+    expect(host.querySelector('[data-sheets] [data-update-routine]')).toBeNull()
+  })
+
+  it('logged gym-swapped slot replaced manually with Yes on SaveGymSwapsSheet updates swap and shows no Add offer', () => {
+    const r = {
+      id: 'r1', name: 'LEGS', prog: 'off',
+      ex: [
+        { id: HACK, sets: 2, reps: 8, weight: 140, subs: [ONE_LEG_EXT] },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+      ],
+    }
+    const base = {
+      unit: 'kg', workouts: [], routines: [r], customEx: [], bodyweight: [], measurements: [],
+      week: {}, dayPlan: {}, queue: null, restSec: 90, exNotes: {}, favEx: [], gymCards: [],
+      equipProfiles: [{ id: 'g1', name: 'Main' }, { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT } }],
+      activeEquipId: 'g2', exWeights: {}, barWeights: {},
+    }
+    const built = buildCombinedEntries(base, ['r1'])
+    expect(built.entries[0].id).toBe(LEG_EXT)
+    expect(built.entries[0].gymSwapFrom).toBe(HACK)
+    built.entries[0].sets[0] = { w: 80, r: 8, done: true }
+
+    act(() => {
+      seedState({
+        ...base,
+        active: {
+          id: 'w-gymswap-logged-replace', d: '2026-12-25', start: Date.now() - 60000, cur: 0,
+          routineIds: ['r1'], routineId: 'r1', name: 'LEGS',
+          gym: { id: 'g2', name: 'Gym B' }, entries: built.entries,
+        },
+      })
+    })
+    mount(<SheetHost />)
+    act(() => { swapActiveWorkoutToBackup(0, ONE_LEG_EXT) })
+    click([...host.querySelectorAll('[data-sheets] button')].find(b => b.textContent?.trim() === 'Continue'))
+
+    act(() => {
+      useStore.getState().update(s => {
+        s.active.entries[1].sets[0] = { w: 60, r: 8, done: true }
+        s.active.entries[2].sets[0] = { w: 30, r: 10, done: true }
+        s.active.entries[2].sets[1] = { w: 30, r: 10, done: true }
+      })
+      finishWorkoutNow({ end: Date.now() })
+    })
+    expect(host.textContent).toContain('Save swaps for Gym B?')
+    expect(host.textContent).toMatch(/Replaces .*lever leg extension/i)
+    click([...host.querySelectorAll('[data-sheets] .seg button')].find(b => b.textContent?.trim() === 'Yes'))
+    click([...host.querySelectorAll('[data-sheets] button')].find(b => b.textContent?.trim() === 'Continue'))
+
+    expect(useStore.getState().S.equipProfiles[1].swaps).toEqual({ [HACK]: ONE_LEG_EXT })
+    expect(host.textContent).toContain('Workout complete!')
+    expect(host.querySelector('[data-sheets] [data-update-routine]')).toBeNull()
   })
 })

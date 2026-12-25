@@ -878,4 +878,43 @@ describe('manualSwapCandidates & applySavedGymSwaps', () => {
     expect(res.active.entries[1].id).toBe(ONE_LEG_EXT)
     expect(res.active.entries[1].gymSwapFrom).toBe(BB_CURL)
   })
+
+  it('inherits restMin, sideRestSec, sideRestOff, and autoHold while dropping incline, level, pyramidDraft, and preType', () => {
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT, [ROW_CARDIO]: KICK_CARDIO } }
+    const st = baseState({ equipProfiles: [{ id: 'g1', name: 'Main' }, g2], activeEquipId: 'g2' })
+
+    const densitySlot = {
+      id: HACK, mode: 'reps', sets: 3, reps: 10, weight: 100,
+      prog: 'density', restSec: 90, restMin: 30,
+      pyramidDraft: [12, 10, 8], preType: { sets: 3, sg: null },
+    }
+    const rDensity = { id: 'r-d', name: 'Density', ex: [densitySlot] }
+    const resDensity = resolveGymSlot(densitySlot, g2, st, rDensity)
+    expect(resDensity.swappedFrom).toBe(HACK)
+    expect(resDensity.cfg.restMin).toBe(30)
+    expect('pyramidDraft' in resDensity.cfg).toBe(false)
+    expect('preType' in resDensity.cfg).toBe(false)
+
+    const holdTrueSlot = {
+      id: HACK, mode: 'time', sets: 2, sec: 45, side: true,
+      sideRestSec: 15, autoHold: true,
+    }
+    const resHoldTrue = resolveGymSlot(holdTrueSlot, g2, st, { id: 'r-ht', name: 'Hold T', ex: [holdTrueSlot] })
+    expect(resHoldTrue.cfg.sideRestSec).toBe(15)
+    expect(resHoldTrue.cfg.autoHold).toBe(true)
+
+    const holdFalseSlot = {
+      id: HACK, mode: 'time', sets: 2, sec: 45, side: true,
+      sideRestOff: true, autoHold: false,
+    }
+    const resHoldFalse = resolveGymSlot(holdFalseSlot, g2, st, { id: 'r-hf', name: 'Hold F', ex: [holdFalseSlot] })
+    expect(resHoldFalse.cfg.sideRestOff).toBe(true)
+    expect(resHoldFalse.cfg.autoHold).toBe(false)
+
+    const cardioSlot = { id: ROW_CARDIO, mode: 'cardio', sets: 1, min: 20, speed: 8, incline: 6, level: 12 }
+    const resCardio = resolveGymSlot(cardioSlot, g2, st, { id: 'r-c', name: 'Cardio', ex: [cardioSlot] })
+    expect(resCardio.swappedFrom).toBe(ROW_CARDIO)
+    expect('incline' in resCardio.cfg).toBe(false)
+    expect('level' in resCardio.cfg).toBe(false)
+  })
 })

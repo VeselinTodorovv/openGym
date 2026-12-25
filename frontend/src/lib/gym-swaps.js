@@ -27,10 +27,10 @@ const INHERIT_KEYS = [
   'prog', 'rptRir', 'rptRamp', 'topMinRir', 'deloadFactor', 'lastToFailure', 'failureSets',
   'accPct', 'intSets', 'intReps', 'intPct', 'intWins',
   'backoff', 'backoffPct', 'backoffReps',
-  'restSec', 'restOff', 'nextRestSec', 'nextRestOff',
+  'restSec', 'restOff', 'nextRestSec', 'nextRestOff', 'restMin', 'sideRestSec', 'sideRestOff',
   'warmup', 'warmupSets', 'warmupRows', 'warmupRestSec', 'warmupRestOff',
   'sg', 'sgName', 'sgRest', 'sgGap', 'sgCircuit',
-  'tempo', 'repHold', 'intensifier', 'pyramid', 'pyramidRest',
+  'tempo', 'repHold', 'autoHold', 'intensifier', 'pyramid', 'pyramidRest',
   'side',
 ]
 
