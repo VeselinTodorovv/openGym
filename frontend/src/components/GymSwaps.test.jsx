@@ -497,6 +497,228 @@ describe('SaveGymSwapsSheet & finish-time manual swap persistence', () => {
     // After v1.4.7 (QA 1.4.7): more reps at the same weight when the rule moved up reports kind: 'up'
     expect(finishCompare(useStore.getState().S, savedRestored)[0].next).toMatchObject({ w: 60, r: 9, sets: 2, kind: 'up' })
   })
+
+  it('logged manual swap with Yes on SaveGymSwapsSheet (2+ gyms) shows no Add offer in Different from', () => {
+    const rLegs = {
+      id: 'r1', name: 'LEGS', prog: 'off',
+      ex: [
+        { id: HACK, sets: 2, reps: 8, weight: 140, subs: [ONE_LEG_EXT] },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+      ],
+    }
+    const base = {
+      unit: 'kg', workouts: [], routines: [rLegs], customEx: [], bodyweight: [], measurements: [],
+      week: {}, dayPlan: {}, queue: null, restSec: 90, exNotes: {}, favEx: [], gymCards: [],
+      equipProfiles: [{ id: 'g1', name: 'Main' }, { id: 'g2', name: 'Gym B' }],
+      activeEquipId: 'g2', exWeights: {}, barWeights: {},
+    }
+    const built = buildCombinedEntries(base, ['r1'])
+    built.entries[0].sets[0] = { w: 140, r: 8, done: true }
+    act(() => {
+      seedState({
+        ...base,
+        active: {
+          id: 'w-logged-yes', d: '2026-12-25', start: Date.now() - 60000, cur: 0,
+          routineIds: ['r1'], routineId: 'r1', name: 'LEGS',
+          gym: { id: 'g2', name: 'Gym B' }, entries: built.entries,
+        },
+      })
+    })
+    mount(<SheetHost />)
+    act(() => { swapActiveWorkoutToBackup(0, ONE_LEG_EXT) })
+    const confirmBtn = [...host.querySelectorAll('[data-sheets] button')].find(b => b.textContent?.trim() === 'Continue')
+    expect(confirmBtn).toBeTruthy()
+    click(confirmBtn)
+
+    const entriesAfterSwap = useStore.getState().S.active.entries
+    expect(entriesAfterSwap.map(e => e.id)).toEqual([HACK, ONE_LEG_EXT, BB_CURL])
+    expect(entriesAfterSwap[1].manualSwapFrom).toBe(HACK)
+    expect(entriesAfterSwap[1].swapFrom).toBeUndefined()
+
+    act(() => {
+      useStore.getState().update(s => {
+        s.active.entries[1].sets[0] = { w: 60, r: 8, done: true }
+        s.active.entries[2].sets[0] = { w: 30, r: 10, done: true }
+        s.active.entries[2].sets[1] = { w: 30, r: 10, done: true }
+      })
+      finishWorkoutNow({ end: Date.now() })
+    })
+    expect(host.textContent).toContain('Save swaps for Gym B?')
+    click([...host.querySelectorAll('[data-sheets] .seg button')].find(b => b.textContent?.trim() === 'Yes'))
+    click([...host.querySelectorAll('[data-sheets] button')].find(b => b.textContent?.trim() === 'Continue'))
+
+    expect(useStore.getState().S.equipProfiles[1].swaps).toEqual({ [HACK]: ONE_LEG_EXT })
+    expect(host.textContent).toContain('Workout complete!')
+    expect(host.querySelector('[data-sheets] [data-update-routine]')).toBeNull()
+  })
+
+  it('logged manual swap with No on SaveGymSwapsSheet (2+ gyms) shows no Different from offer', () => {
+    const rLegs = {
+      id: 'r1', name: 'LEGS', prog: 'off',
+      ex: [
+        { id: HACK, sets: 2, reps: 8, weight: 140, subs: [ONE_LEG_EXT] },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+      ],
+    }
+    const base = {
+      unit: 'kg', workouts: [], routines: [rLegs], customEx: [], bodyweight: [], measurements: [],
+      week: {}, dayPlan: {}, queue: null, restSec: 90, exNotes: {}, favEx: [], gymCards: [],
+      equipProfiles: [{ id: 'g1', name: 'Main' }, { id: 'g2', name: 'Gym B' }],
+      activeEquipId: 'g2', exWeights: {}, barWeights: {},
+    }
+    const built = buildCombinedEntries(base, ['r1'])
+    built.entries[0].sets[0] = { w: 140, r: 8, done: true }
+    act(() => {
+      seedState({
+        ...base,
+        active: {
+          id: 'w-logged-no', d: '2026-12-25', start: Date.now() - 60000, cur: 0,
+          routineIds: ['r1'], routineId: 'r1', name: 'LEGS',
+          gym: { id: 'g2', name: 'Gym B' }, entries: built.entries,
+        },
+      })
+    })
+    mount(<SheetHost />)
+    act(() => { swapActiveWorkoutToBackup(0, ONE_LEG_EXT) })
+    click([...host.querySelectorAll('[data-sheets] button')].find(b => b.textContent?.trim() === 'Continue'))
+
+    act(() => {
+      useStore.getState().update(s => {
+        s.active.entries[1].sets[0] = { w: 60, r: 8, done: true }
+        s.active.entries[2].sets[0] = { w: 30, r: 10, done: true }
+        s.active.entries[2].sets[1] = { w: 30, r: 10, done: true }
+      })
+      finishWorkoutNow({ end: Date.now() })
+    })
+    expect(host.textContent).toContain('Save swaps for Gym B?')
+    click([...host.querySelectorAll('[data-sheets] button')].find(b => b.textContent?.trim() === 'Continue'))
+
+    expect(useStore.getState().S.equipProfiles[1].swaps).toBeUndefined()
+    expect(host.textContent).toContain('Workout complete!')
+    expect(host.querySelector('[data-sheets] [data-update-routine]')).toBeNull()
+  })
+
+  it('unlogged manual swap with No on SaveGymSwapsSheet (2+ gyms) suppresses swap offer while keeping unrelated drift', () => {
+    const rLegs = {
+      id: 'r1', name: 'LEGS', prog: 'off',
+      ex: [
+        { id: HACK, sets: 2, reps: 8, weight: 140, subs: [ONE_LEG_EXT] },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+      ],
+    }
+    const mk = extraSet => {
+      const base = {
+        unit: 'kg', workouts: [], routines: [rLegs], customEx: [], bodyweight: [], measurements: [],
+        week: {}, dayPlan: {}, queue: null, restSec: 90, exNotes: {}, favEx: [], gymCards: [],
+        equipProfiles: [{ id: 'g1', name: 'Main' }, { id: 'g2', name: 'Gym B' }],
+        activeEquipId: 'g2', exWeights: {}, barWeights: {},
+      }
+      const built = buildCombinedEntries(base, ['r1'])
+      if (extraSet) built.entries[1].sets.push({ w: 30, r: 10, done: false })
+      return {
+        ...base,
+        active: {
+          id: extraSet ? 'w-unlogged-drift' : 'w-unlogged-clean',
+          d: '2026-12-25', start: Date.now() - 60000, cur: 0,
+          routineIds: ['r1'], routineId: 'r1', name: 'LEGS',
+          gym: { id: 'g2', name: 'Gym B' }, entries: built.entries,
+        },
+      }
+    }
+
+    // With unrelated extra set on BB_CURL: only sets:1 is offered, never swap:0
+    act(() => { seedState(mk(true)) })
+    mount(<SheetHost />)
+    act(() => {
+      swapActiveWorkoutToBackup(0, ONE_LEG_EXT)
+      useStore.getState().update(s => {
+        s.active.entries[0].sets[0] = { w: 60, r: 8, done: true }
+        s.active.entries[1].sets.forEach(r => { r.w = 30; r.r = 10; r.done = true })
+      })
+      finishWorkoutNow({ end: Date.now() })
+    })
+    expect(host.textContent).toContain('Save swaps for Gym B?')
+    click([...host.querySelectorAll('[data-sheets] button')].find(b => b.textContent?.trim() === 'Continue'))
+    expect(host.querySelector('[data-sheets] [data-update-routine]')).toBeTruthy()
+    expect(host.querySelector('[data-sheets] [data-change="sets:1"]')).toBeTruthy()
+    expect(host.querySelector('[data-sheets] [data-change="swap:0"]')).toBeNull()
+
+    // Without extra set: no Different from offer at all
+    act(() => {
+      useUI.setState({ sheets: [], toastMsg: '' })
+      seedState(mk(false))
+      swapActiveWorkoutToBackup(0, ONE_LEG_EXT)
+      useStore.getState().update(s => {
+        s.active.entries[0].sets[0] = { w: 60, r: 8, done: true }
+        s.active.entries[1].sets.forEach(r => { r.w = 30; r.r = 10; r.done = true })
+      })
+      finishWorkoutNow({ end: Date.now() })
+    })
+    expect(host.textContent).toContain('Save swaps for Gym B?')
+    click([...host.querySelectorAll('[data-sheets] button')].find(b => b.textContent?.trim() === 'Continue'))
+    expect(host.querySelector('[data-sheets] [data-update-routine]')).toBeNull()
+  })
+
+  it('single gym preserves upstream #1705 swap and add offers on manual swaps', () => {
+    const rLegs = {
+      id: 'r1', name: 'LEGS', prog: 'off',
+      ex: [
+        { id: HACK, sets: 2, reps: 8, weight: 140, subs: [ONE_LEG_EXT] },
+        { id: BB_CURL, sets: 2, reps: 10, weight: 30 },
+      ],
+    }
+    const mk = () => {
+      const base = {
+        unit: 'kg', workouts: [], routines: [rLegs], customEx: [], bodyweight: [], measurements: [],
+        week: {}, dayPlan: {}, queue: null, restSec: 90, exNotes: {}, favEx: [], gymCards: [],
+        equipProfiles: [{ id: 'g1', name: 'Main' }],
+        activeEquipId: 'g1', exWeights: {}, barWeights: {},
+      }
+      const built = buildCombinedEntries(base, ['r1'])
+      return {
+        ...base,
+        active: {
+          id: 'w-single', d: '2026-12-25', start: Date.now() - 60000, cur: 0,
+          routineIds: ['r1'], routineId: 'r1', name: 'LEGS',
+          gym: { id: 'g1', name: 'Main' }, entries: built.entries,
+        },
+      }
+    }
+
+    // Unlogged swap -> swap:0 offered
+    act(() => { seedState(mk()) })
+    mount(<SheetHost />)
+    act(() => {
+      swapActiveWorkoutToBackup(0, ONE_LEG_EXT)
+      useStore.getState().update(s => {
+        s.active.entries[0].sets[0] = { w: 60, r: 8, done: true }
+        s.active.entries[1].sets.forEach(r => { r.w = 30; r.r = 10; r.done = true })
+      })
+      finishWorkoutNow({ end: Date.now() })
+    })
+    expect(host.textContent).not.toContain('Save swaps for')
+    expect(host.querySelector('[data-sheets] [data-change="swap:0"]')).toBeTruthy()
+
+    // Logged swap -> add:1571 offered
+    act(() => {
+      useUI.setState({ sheets: [], toastMsg: '' })
+      seedState(mk())
+      useStore.getState().update(s => {
+        s.active.entries[0].sets[0] = { w: 140, r: 8, done: true }
+      })
+      swapActiveWorkoutToBackup(0, ONE_LEG_EXT)
+    })
+    click([...host.querySelectorAll('[data-sheets] button')].find(b => b.textContent?.trim() === 'Continue'))
+    act(() => {
+      useStore.getState().update(s => {
+        s.active.entries[1].sets[0] = { w: 60, r: 8, done: true }
+        s.active.entries[2].sets.forEach(r => { r.w = 30; r.r = 10; r.done = true })
+      })
+      finishWorkoutNow({ end: Date.now() })
+    })
+    expect(host.textContent).not.toContain('Save swaps for')
+    expect(host.querySelector('[data-sheets] [data-change="add:1571"]')).toBeTruthy()
+  })
 })
 
 describe('GymSwapsSheet', () => {

@@ -5403,20 +5403,24 @@ function doFinishWorkout({ end: endAt, auto, kcal } = {}) {
   // The workout is saved: a sheet still open about it (the watch's Finish lands while "That's the
   // whole workout!" shows) would ask to finish it again once the summary closes.
   useUI.getState().closeAll()
-  const openSummary = (acceptedSwaps = []) => {
+  const openSummary = () => {
     const liveS = S()
     const liveW = liveS.workouts.find(x => x.id === shown.id) || shown
     // What differs from the routines it was started from (#1705), read against the routines as
-    // finishing left them, with any swaps just saved to this gym treated as gym swaps so they
-    // aren't also offered back onto the base routine.
-    const acceptedSet = new Set((Array.isArray(acceptedSwaps) ? acceptedSwaps : []).map(c => `${c.fromId}|${c.toId}`))
-    const offerActive = acceptedSet.size && Array.isArray(A?.entries)
+    // finishing left them. When SaveGymSwapsSheet was shown (2+ gyms), suppress its manual swaps
+    // regardless of Yes/No (omitting logged-swap inserts whose routine slot is already held).
+    const offeredSwaps = new Set(swapCandidates.map(c => `${c.fromId}|${c.toId}`))
+    const offerActive = offeredSwaps.size && Array.isArray(A?.entries)
       ? {
         ...A,
-        entries: A.entries.map(e => {
-          if (!e || typeof e.manualSwapFrom !== 'string' || !acceptedSet.has(`${e.manualSwapFrom}|${e.id}`)) return e
-          const { manualSwapFrom, ...rest } = e
-          return { ...rest, gymSwapFrom: manualSwapFrom }
+        entries: A.entries.flatMap(e => {
+          if (!e || typeof e.manualSwapFrom !== 'string' || !offeredSwaps.has(`${e.manualSwapFrom}|${e.id}`)) return [e]
+          const from = e.manualSwapFrom
+          const rSlots = (liveS.routines.find(r => r?.id === e.rid)?.ex || []).filter(s => s?.id === from).length
+          const held = A.entries.filter(x => x && x !== e && x.rid === e.rid && !x.addedInSession && (x.gymSwapFrom === from || (!x.manualSwapFrom && x.id === from))).length
+          if (held >= rSlots) return []
+          const { manualSwapFrom: _, ...rest } = e
+          return [{ ...rest, gymSwapFrom: from }]
         }),
       }
       : A
