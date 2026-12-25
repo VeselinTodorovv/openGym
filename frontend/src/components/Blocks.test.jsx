@@ -3,11 +3,16 @@ import React, { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRoot } from 'react-dom/client'
 import { DEF, useStore } from '../store/useStore.js'
-import { BLOCK_1_DEFAULTS, blocksOf } from '../lib/blocks.js'
+import { BLOCK_1_DEFAULTS, blocksOf, evalBlock } from '../lib/blocks.js'
 import { estimate1RM } from '../lib/onerm.ts'
 import { storedWeight } from '../lib/ex-unit.js'
 import BlocksCard from './BlocksCard.jsx'
 import { BlocksSheet, TargetEditor } from './BlocksSheet.jsx'
+
+vi.mock('../lib/blocks.js', async importOriginal => {
+  const actual = await importOriginal()
+  return { ...actual, evalBlock: vi.fn(actual.evalBlock) }
+})
 
 let pickerHandler = null
 vi.mock('../sheets.jsx', () => ({
@@ -45,6 +50,7 @@ let host, root
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   pickerHandler = null
+  evalBlock.mockClear()
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -96,6 +102,43 @@ describe('BlocksCard (Home)', () => {
     const hint = card.querySelector('[data-stall-hint="true"]')
     expect(hint.textContent).toContain('Avg top-set RPE')
     expect(hint.textContent).toContain('81.4→80.2 kg')
+  })
+
+  it('memoizes evalBlock on unrelated state updates and recomputes on workout add and exUnit pin change', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 120, targetReps: 5, maxRpe: 9 }],
+    }
+    const S1 = {
+      ...clone(DEF),
+      workouts: [mkWorkout('w1', '2027-01-04', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }])],
+      forkBlocks: [block],
+    }
+
+    act(() => root.render(<BlocksCard S={S1} today="2027-01-28" />))
+    expect(evalBlock).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('120 kg')
+    expect(host.querySelector('[data-status]').getAttribute('data-status')).toBe('low_exposure')
+
+    const S2 = { ...S1, restSec: 120 }
+    act(() => root.render(<BlocksCard S={S2} today="2027-01-28" />))
+    expect(evalBlock).toHaveBeenCalledTimes(1)
+
+    const S3 = {
+      ...S2,
+      workouts: [...S2.workouts, mkWorkout('w2', '2027-01-11', BENCH, [{ w: 120, r: 5, rpe: 9, done: true }])],
+    }
+    act(() => root.render(<BlocksCard S={S3} today="2027-01-28" />))
+    expect(evalBlock).toHaveBeenCalledTimes(2)
+    expect(host.querySelector('[data-status="hit"]')).toBeTruthy()
+    expect(host.textContent).toContain('Hit: 120 kg × 5 @ RPE 9 · 2027-01-11')
+
+    const S4 = { ...S3, exUnit: { [BENCH]: { unit: 'lb', _ts: 1 } } }
+    act(() => root.render(<BlocksCard S={S4} today="2027-01-28" />))
+    expect(evalBlock).toHaveBeenCalledTimes(3)
+    expect(host.textContent).toContain('lb × 5')
+    expect(host.textContent).toMatch(/e1RM \(RIR-adjusted\): [\d.]+ lb/)
   })
 })
 
@@ -348,5 +391,30 @@ describe('BlocksSheet & TargetEditor', () => {
     const singleBadge = host.querySelector('[data-excluded-unrated="1"]')
     expect(singleBadge).toBeTruthy()
     expect(singleBadge.textContent).toBe('1 in-block session excluded (unrated top set)')
+  })
+
+  it('memoizes evalBlock across UI draft edits', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 120, targetReps: 5, maxRpe: 9 }],
+    }
+    useStore.setState({
+      S: {
+        ...clone(DEF),
+        workouts: [mkWorkout('w1', '2027-01-04', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }])],
+        forkBlocks: [block],
+      },
+    })
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-28" close={vi.fn()} />))
+    expect(evalBlock).toHaveBeenCalledTimes(1)
+
+    const editBlockBtn = host.querySelector('button[aria-label="Edit block"]')
+    expect(editBlockBtn).toBeTruthy()
+    act(() => editBlockBtn.click())
+    const nameInput = host.querySelector('input[aria-label="Block name"]')
+    expect(nameInput).toBeTruthy()
+    setInputValue(nameInput, 'Block 1 revised')
+    expect(evalBlock).toHaveBeenCalledTimes(1)
   })
 })

@@ -377,7 +377,10 @@ export function TargetEditor({ S, block, initialTarget = null, today = todayISO(
 export function BlocksSheet({ blockId = null, startNew = false, addTarget = false, today = todayISO(), close }) {
   const S = useStore(s => s.S)
   const toast = useUI(s => s.toast)
-  const blocks = blocksOf(S)
+  const blocks = useMemo(
+    () => blocksOf(S),
+    [S?.forkBlocks] // eslint-disable-line react-hooks/exhaustive-deps
+  )
 
   const [selectedId, setSelectedId] = useState(() => blockId || blocks[0]?.id || null)
   const [creating, setCreating] = useState(() => Boolean(startNew || blocks.length === 0))
@@ -386,8 +389,14 @@ export function BlocksSheet({ blockId = null, startNew = false, addTarget = fals
 
   const [draft, setDraft] = useState(() => defaultBlockDraft(blocks.length))
 
-  const selected = blocks.find(b => b.id === selectedId) || blocks[0] || null
-  const evaluated = selected ? evalBlock(S, selected, today) : null
+  const selected = useMemo(
+    () => blocks.find(b => b.id === selectedId) || blocks[0] || null,
+    [blocks, selectedId]
+  )
+  const evaluated = useMemo(
+    () => (selected ? evalBlock(S, selected, today) : null),
+    [selected, S?.workouts, S?.bodyweight, S?.unit, S?.exUnit, S?.dbLoad, S?.exGym, S?.customEx, today] // eslint-disable-line react-hooks/exhaustive-deps
+  )
   const lifecycle = selected ? blockLifecycle(selected, today) : null
 
   const startCreate = () => {

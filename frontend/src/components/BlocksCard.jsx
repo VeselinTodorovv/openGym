@@ -1,6 +1,7 @@
 // Home card for fork-owned stateless Training Blocks & Lift Targets (`S.forkBlocks`).
 // Always renders: shows a compact "Start a training block" prompt when no block is active or
 // upcoming, and lazily imports `BlocksSheet.jsx` on tap so Home stays decoupled from `sheets.jsx`.
+import { useMemo } from 'react'
 import { activeOrUpcomingBlock, evalBlock } from '../lib/blocks.js'
 import { EXIDX } from '../lib/exercises.ts'
 import { exerciseNameText, fmtDate, fmtNum, todayISO } from '../lib/format.ts'
@@ -62,7 +63,14 @@ function formatHitSet(hit, unit) {
 }
 
 export default function BlocksCard({ S, today = todayISO() }) {
-  const active = activeOrUpcomingBlock(S, today)
+  const active = useMemo(
+    () => activeOrUpcomingBlock(S, today),
+    [S?.forkBlocks, today] // eslint-disable-line react-hooks/exhaustive-deps
+  )
+  const ev = useMemo(
+    () => (active ? evalBlock(S, active, today) : null),
+    [active, S?.workouts, S?.bodyweight, S?.unit, S?.exUnit, S?.dbLoad, S?.exGym, S?.customEx, today] // eslint-disable-line react-hooks/exhaustive-deps
+  )
 
   if (!active) {
     return (
@@ -78,7 +86,6 @@ export default function BlocksCard({ S, today = todayISO() }) {
     )
   }
 
-  const ev = evalBlock(S, active, today)
   const gyms = gymsOf(S)
   const gymNameFor = id => {
     const g = gyms.find(x => x.id === id)
