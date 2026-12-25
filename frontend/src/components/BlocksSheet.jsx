@@ -51,6 +51,12 @@ function parseOptionalNum(raw) {
   return Number.isFinite(n) ? n : null
 }
 
+function excludedUnratedText(count) {
+  return count === 1
+    ? t('1 in-block session excluded (unrated top set)')
+    : t('{0} in-block sessions excluded (unrated top sets)', count)
+}
+
 function defaultBlockDraft(existingCount) {
   if (existingCount === 0) {
     return {
@@ -312,6 +318,12 @@ export function TargetEditor({ S, block, initialTarget = null, today = todayISO(
         </div>
       )}
 
+      {preview?.excludedUnratedCount > 0 && (
+        <div className="small dim" data-excluded-unrated={preview.excludedUnratedCount}>
+          {excludedUnratedText(preview.excludedUnratedCount)}
+        </div>
+      )}
+
       <div style={{ borderTop: '1px solid var(--line)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
         <div className="small dim">{t('Baseline override (optional, weight × reps)')}</div>
         <div className="row" style={{ gap: 6 }}>
@@ -539,6 +551,11 @@ export function BlocksSheet({ blockId = null, startNew = false, addTarget = fals
                       <div className="small dim">
                         {t('Baseline')}: {r.baseline.e1rm != null ? `${fmtNum(r.baseline.e1rm)} ${r.unit}` : '–'} ({baseSrc}{baseDate})
                       </div>
+                      {r.excludedUnratedCount > 0 && (
+                        <div className="small dim" data-excluded-unrated={r.excludedUnratedCount}>
+                          {excludedUnratedText(r.excludedUnratedCount)}
+                        </div>
+                      )}
                     </div>
                     <button type="button" className="iconbtn" aria-label={t('Edit {0}', name)} onClick={() => setTargetForm({ mode: 'edit', target: r.target })}>
                       <Icon name="pencil" />

@@ -300,4 +300,53 @@ describe('BlocksSheet & TargetEditor', () => {
       baselineOverride: { w: storedWeight(S, BENCH, 205), r: 5, rpe: 8.5 },
     }))
   })
+
+  it('shows per-target excluded unrated session count in BlocksSheet and live in TargetEditor', () => {
+    const blockPlural = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 100, targetReps: 5, maxRpe: 9 }],
+    }
+    useStore.setState({
+      S: {
+        ...clone(DEF),
+        workouts: [
+          mkWorkout('pre-u', '2026-12-20', BENCH, [{ w: 90, r: 5, done: true }]), // pre-block, ignored
+          mkWorkout('r1', '2027-01-06', BENCH, [{ w: 95, r: 5, rpe: 8.5, done: true }]), // rated
+          mkWorkout('u1', '2027-01-10', BENCH, [{ w: 95, r: 5, done: true }]), // unrated #1
+          mkWorkout('u2', '2027-01-17', BENCH, [{ w: 97.5, r: 5, done: true }]), // unrated #2
+        ],
+        forkBlocks: [blockPlural],
+      },
+    })
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-20" close={vi.fn()} />))
+    const rowBadge = host.querySelector('[data-excluded-unrated="2"]')
+    expect(rowBadge).toBeTruthy()
+    expect(rowBadge.textContent).toBe('2 in-block sessions excluded (unrated top sets)')
+
+    // Open target editor and confirm changing maxRpe 9 -> 10 clears the notice live
+    const editBtn = [...host.querySelectorAll('button[aria-label^="Edit "]')].find(b => b.getAttribute('aria-label') !== 'Edit block')
+    expect(editBtn).toBeTruthy()
+    act(() => editBtn.click())
+    expect(host.querySelector('[data-excluded-unrated="2"]').textContent).toBe('2 in-block sessions excluded (unrated top sets)')
+
+    setInputValue(host.querySelector('input[aria-label="Max RPE"]'), '10')
+    expect(host.querySelector('[data-excluded-unrated]')).toBeNull()
+
+    // Singular phrasing with 1 excluded session (close target editor back to target list)
+    act(() => {
+      const cancelBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Cancel')
+      cancelBtn.click()
+      useStore.setState({
+        S: {
+          ...clone(DEF),
+          workouts: [mkWorkout('u1', '2027-01-10', BENCH, [{ w: 95, r: 5, done: true }])],
+          forkBlocks: [blockPlural],
+        },
+      })
+    })
+    const singleBadge = host.querySelector('[data-excluded-unrated="1"]')
+    expect(singleBadge).toBeTruthy()
+    expect(singleBadge.textContent).toBe('1 in-block session excluded (unrated top set)')
+  })
 })

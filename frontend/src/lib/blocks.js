@@ -333,6 +333,14 @@ function selectTopWorkSet(en) {
   return top
 }
 
+function isUnratedTopSet(top) {
+  if (!top) return false
+  if (isSideSet(top)) {
+    return rirOf(top.sides?.L) == null || rirOf(top.sides?.R) == null
+  }
+  return rirOf(top) == null
+}
+
 function evalSet1Entry(w, en, target, { dispTargetW, bwLoad, rpeCapped, minRir }) {
   const set1 = selectTopWorkSet(en)
   if (!set1) return null
@@ -427,6 +435,7 @@ export function evalTarget(S, rawBlock, rawTarget, today = todayISO()) {
     })
 
   const obs = []
+  let excludedUnratedCount = 0
   const targetCtx = target.gymId != null
     ? { gym: target.gymId, brand: brandAt(S, target.exId, target.gymId) }
     : null
@@ -436,6 +445,7 @@ export function evalTarget(S, rawBlock, rawTarget, today = todayISO()) {
     if (w.d < preStart || w.d > asOf) continue
     const entries = Array.isArray(w.entries) ? w.entries : []
     let best = null
+    let hasUnratedTop = false
     for (const e of entries) {
       if (!e || e.id !== target.exId) continue
       if (entryExcluded(w, e)) continue
@@ -446,8 +456,12 @@ export function evalTarget(S, rawBlock, rawTarget, today = todayISO()) {
       const bwLoad = calisthenics ? rptBodyLoadFor(V, target.exId, w) : 0
       const got = evalSet1Entry(w, en, target, { dispTargetW, bwLoad, rpeCapped, minRir })
       if (got) best = betterObs(best, got)
+      else if (rpeCapped && isUnratedTopSet(selectTopWorkSet(en))) hasUnratedTop = true
     }
     if (best) obs.push(best)
+    else if (rpeCapped && hasUnratedTop && w.d >= block.startDate && w.d <= effEnd && w.d <= asOf) {
+      excludedUnratedCount++
+    }
   }
 
   const preBlock = obs.filter(o => o.d < block.startDate)
@@ -581,6 +595,7 @@ export function evalTarget(S, rawBlock, rawTarget, today = todayISO()) {
     status,
     sessionsCount: inBlock.length,
     recent21Count: recent21.length,
+    excludedUnratedCount,
     elapsed,
     elapsedDays,
     stallHint,
@@ -695,4 +710,40 @@ export function workoutBlockHits(S, w) {
     }
   }
   return hits
+}
+
+/** Returns active-block targets (with maxRpe < 10) for which workout `w` had an unrated top set and no rated top set. */
+export function workoutBlockUnratedExclusions(S, w) {
+  if (!w || !isIsoDate(w.d) || w.noProg === true) return []
+  const entries = Array.isArray(w.entries) ? w.entries : []
+  if (!entries.length) return []
+  const out = []
+  for (const block of blocksOf(S)) {
+    const effEnd = effectiveEnd(block)
+    if (w.d < block.startDate || w.d > effEnd) continue
+    for (const target of block.targets) {
+      if (!(target.maxRpe != null && target.maxRpe < 10)) continue
+      const V = exView(S, target.exId)
+      const dbMode = currentDbLoad(V, target.exId)
+      const targetCtx = target.gymId != null
+        ? { gym: target.gymId, brand: brandAt(S, target.exId, target.gymId) }
+        : null
+      let hasRated = false
+      let hasUnrated = false
+      for (const e of entries) {
+        if (!e || e.id !== target.exId) continue
+        if (entryExcluded(w, e)) continue
+        if (isAssisted(e.id) || e.target?.assisted === true) continue
+        if (targetCtx && !matchesContext(entryContext(w, e), targetCtx)) continue
+        const en = entryAs(e, dbMode)
+        if (modeOf(en.target || en) !== 'reps') continue
+        const top = selectTopWorkSet(en)
+        if (!top) continue
+        if (isUnratedTopSet(top)) hasUnrated = true
+        else hasRated = true
+      }
+      if (!hasRated && hasUnrated) out.push({ block, target })
+    }
+  }
+  return out
 }

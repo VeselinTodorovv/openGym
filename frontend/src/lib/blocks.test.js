@@ -16,6 +16,7 @@ import {
   evalBlock,
   activeOrUpcomingBlock,
   workoutBlockHits,
+  workoutBlockUnratedExclusions,
   recentTopSetRpes,
   baselineOverrideE1rm,
 } from './blocks.js'
@@ -694,6 +695,76 @@ describe('malformed S.forkBlocks tolerance, CRUD, workoutBlockHits, and backup r
       { d: '2026-12-15', rpe: 9 },
       { d: '2026-12-05', rpe: 8.5 },
     ])
+  })
+
+  it('counts excludedUnratedCount for in-block unrated top sets only when maxRpe < 10', () => {
+    const t9 = mkTarget({ targetW: 100, targetReps: 5, maxRpe: 9 })
+    const t10 = mkTarget({ targetW: 100, targetReps: 5, maxRpe: 10 })
+    const tNull = mkTarget({ targetW: 100, targetReps: 5, maxRpe: null })
+    const S = mkState({
+      workouts: [
+        // Pre-block unrated: NOT counted
+        mkWorkout('pre-u', '2026-12-20', BENCH, [{ w: 90, r: 5, done: true }]),
+        // In-block excluded via noProg: NOT counted
+        mkWorkout('noprog-u', '2027-01-05', BENCH, [{ w: 90, r: 5, done: true }], { entry: { noProg: true } }),
+        // In-block failure:true counts as RIR 0 (rated): NOT counted
+        mkWorkout('fail-r', '2027-01-06', BENCH, [{ w: 90, r: 5, failure: true, done: true }]),
+        // 9494 pattern: lighter unrated ramp-up before heavier rated top set -> NOT counted
+        mkWorkout('ramp-r', '2027-01-07', BENCH, [
+          { w: 40, r: 8, done: true },
+          { w: 95, r: 5, rpe: 9, done: true },
+        ]),
+        // In-block unrated heaviest set before lighter rated back-off -> COUNTED (1)
+        mkWorkout('u1', '2027-01-10', BENCH, [
+          { w: 100, r: 5, done: true },
+          { w: 80, r: 8, rpe: 8, done: true },
+        ]),
+        // In-block unrated side set (one limb unrated) -> COUNTED (2)
+        mkWorkout('u2', '2027-01-17', BENCH, [{
+          w: 100, r: 10, done: true,
+          sides: {
+            L: { w: 100, r: 5, rpe: 8, done: true },
+            R: { w: 100, r: 5, done: true },
+          },
+        }]),
+        // In-block incomplete limb -> NOT counted (not a completed top set)
+        mkWorkout('inc-side', '2027-01-18', BENCH, [{
+          w: 100, r: 5, done: false,
+          sides: {
+            L: { w: 100, r: 5, rpe: 8, done: true },
+            R: { w: 100, r: 5, done: false },
+          },
+        }]),
+      ],
+    })
+    expect(evalTarget(S, mkBlock1([t9]), t9, '2027-01-20').excludedUnratedCount).toBe(2)
+    expect(evalTarget(S, mkBlock1([t10]), t10, '2027-01-20').excludedUnratedCount).toBe(0)
+    expect(evalTarget(S, mkBlock1([tNull]), tNull, '2027-01-20').excludedUnratedCount).toBe(0)
+  })
+
+  it('workoutBlockUnratedExclusions matches only in-block, non-excluded, matching-gym unrated top sets under maxRpe < 10', () => {
+    const t9 = mkTarget({ id: 't9', exId: BENCH, maxRpe: 9 })
+    const t10 = mkTarget({ id: 't10', exId: BENCH, maxRpe: 10 })
+    const tGym = mkTarget({ id: 'tg', exId: BENCH, gymId: 'g1', maxRpe: 9 })
+    const b = mkBlock1([t9, t10, tGym])
+    const S = mkState({
+      exGym: { [BENCH]: { split: true, brands: { g1: 'BrandA' }, _ts: 1 } },
+      forkBlocks: [b],
+    })
+    const wUnrated = mkWorkout('w1', '2027-01-10', BENCH, [{ w: 100, r: 5, done: true }])
+    expect(workoutBlockUnratedExclusions(S, wUnrated).map(x => x.target.id)).toEqual(['t9'])
+
+    const wGymHit = mkWorkout('wg', '2027-01-10', BENCH, [{ w: 100, r: 5, done: true }], { workout: { gym: { id: 'g1', name: 'G1' } } })
+    expect(workoutBlockUnratedExclusions(S, wGymHit).map(x => x.target.id)).toEqual(['t9', 'tg'])
+
+    const wRated = mkWorkout('w2', '2027-01-10', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }])
+    expect(workoutBlockUnratedExclusions(S, wRated)).toEqual([])
+
+    const wOut = mkWorkout('w3', '2027-01-03', BENCH, [{ w: 100, r: 5, done: true }])
+    expect(workoutBlockUnratedExclusions(S, wOut)).toEqual([])
+
+    const wNoProg = mkWorkout('w4', '2027-01-10', BENCH, [{ w: 100, r: 5, done: true }], { entry: { noProg: true } })
+    expect(workoutBlockUnratedExclusions(S, wNoProg)).toEqual([])
   })
 
   it('round-trips S.forkBlocks through JSON and zip backup without backup-sane.js changes', async () => {

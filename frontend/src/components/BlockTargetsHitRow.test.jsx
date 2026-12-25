@@ -152,8 +152,9 @@ describe('BlockTargetsHitRow via real finishWorkoutNow flow', () => {
     expect(host.querySelector('[data-block-targets-hit]')).toBeNull()
   })
 
-  it('does not fire when finishing an unrated top set under maxRpe < 10', () => {
+  it('does not fire hit when finishing an unrated top set under maxRpe < 10 and shows excluded notice', () => {
     seedState({
+      exShownName: { [BENCH]: 'Barbell Bench Press' },
       forkBlocks: [mkBlock([mkTarget({ maxRpe: 9 })])],
       active: mkActive('w-unrated', '2027-01-10', [{ w: 100, r: 5, done: true }]),
     })
@@ -165,5 +166,69 @@ describe('BlockTargetsHitRow via real finishWorkoutNow flow', () => {
 
     expect(useStore.getState().S.workouts).toHaveLength(1)
     expect(host.querySelector('[data-block-targets-hit]')).toBeNull()
+    const noticeBox = host.querySelector('[data-block-unrated-exclusions]')
+    expect(noticeBox).toBeTruthy()
+    const noticeRow = noticeBox.querySelector('[data-block-unrated-target="t1"]')
+    expect(noticeRow).toBeTruthy()
+    expect(noticeRow.textContent).toBe("Set 1 on Barbell Bench Press wasn't rated, so it won't count toward the block.")
+  })
+
+  it('shows no unrated notice when maxRpe is 10 and allows the hit row to fire', () => {
+    seedState({
+      exShownName: { [BENCH]: 'Barbell Bench Press' },
+      forkBlocks: [mkBlock([mkTarget({ maxRpe: 10 })])],
+      active: mkActive('w-unrated-10', '2027-01-10', [{ w: 100, r: 5, done: true }]),
+    })
+    mount(<SheetHost />)
+
+    act(() => {
+      finishWorkoutNow({ end: Date.parse('2027-01-10T12:45:00Z') })
+    })
+
+    expect(host.querySelector('[data-block-unrated-exclusions]')).toBeNull()
+    expect(host.querySelector('[data-block-hit-target="t1"]')).toBeTruthy()
+  })
+
+  it('renders both hit row and unrated notice together for two targets in one workout', () => {
+    const SQUAT = '0043'
+    seedState({
+      exShownName: { [BENCH]: 'Barbell Bench Press', [SQUAT]: 'Back Squat' },
+      forkBlocks: [
+        mkBlock([
+          mkTarget({ id: 't-bench', exId: BENCH, targetW: 100, targetReps: 5, maxRpe: 9 }),
+          mkTarget({ id: 't-squat', exId: SQUAT, targetW: 140, targetReps: 5, maxRpe: 9 }),
+        ]),
+      ],
+      active: {
+        id: 'w-both',
+        d: '2027-01-10',
+        start: Date.parse('2027-01-10T12:00:00Z'),
+        name: 'FULL',
+        entries: [
+          {
+            id: BENCH,
+            target: { id: BENCH, mode: 'reps', sets: 1, reps: 5, weight: 100 },
+            plan: { policy: 'off', kind: 'off' },
+            sets: [{ w: 100, r: 5, rpe: 9, done: true }],
+          },
+          {
+            id: SQUAT,
+            target: { id: SQUAT, mode: 'reps', sets: 1, reps: 5, weight: 140 },
+            plan: { policy: 'off', kind: 'off' },
+            sets: [{ w: 140, r: 5, done: true }],
+          },
+        ],
+      },
+    })
+    mount(<SheetHost />)
+
+    act(() => {
+      finishWorkoutNow({ end: Date.parse('2027-01-10T12:45:00Z') })
+    })
+
+    expect(host.querySelector('[data-block-hit-target="t-bench"]')).toBeTruthy()
+    expect(host.querySelector('[data-block-unrated-target="t-squat"]').textContent).toBe(
+      "Set 1 on Back Squat wasn't rated, so it won't count toward the block."
+    )
   })
 })
