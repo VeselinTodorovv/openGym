@@ -1,9 +1,11 @@
 // Stateless Training Blocks & Lift Targets engine (fork-owned, stored under S.forkBlocks).
 //
 // Design assumptions:
-// - Set-1-only evaluation assumes Set 1 (the first work reps row) is the top set, which holds
-//   for this fork's `rpt` ("Top set & back-offs") progression. Warm-up rows and later back-off sets
-//   are never used for baseline, peak, e1RM progress, hit detection, exposure, or stall checks.
+// - Top-set evaluation selects the first completed work reps set at the session's heaviest weight
+//   (skipping warm-up rows and lighter ramp-up / unmarked warm-up sets, keeping the first set on
+//   weight ties, and ignoring lighter back-off sets — matching this fork's `rpt` progression).
+//   Warm-up rows and later sets at equal or lighter weight are never used for baseline, peak,
+//   e1RM progress, hit detection, exposure, or stall checks.
 // - No derived state (status, baseline, peak, progress, hit, stall hints) is persisted. Everything
 //   is computed on read from S.workouts and S.bodyweight.
 // - e1RM strictly reuses `estimate1RM(..., 'weighted', rir)` and `oneRmRepsOf` from lib/onerm.ts
@@ -288,7 +290,7 @@ export function elapsedFraction(block, today = todayISO()) {
   return clamp((dayDiff(block.startDate, evalAsOf(block, today)) + 1) / totalDays, 0, 1)
 }
 
-// ---- Set 1 evaluation ----
+// ---- Top-set evaluation ----
 
 function betterObs(a, b) {
   if (!a) return b
@@ -298,10 +300,41 @@ function betterObs(a, b) {
   return eb > ea ? b : a
 }
 
-function evalSet1Entry(w, en, target, { dispTargetW, bwLoad, rpeCapped, minRir }) {
-  const set1 = (Array.isArray(en.sets) ? en.sets : []).find(
+function workSetWeight(s, target) {
+  if (isSideSet(s)) {
+    const L = s.sides?.L
+    const R = s.sides?.R
+    if (L?.done !== true || R?.done !== true) return null
+    if (!(oneRmRepsOf(L) >= 1) || !(oneRmRepsOf(R) >= 1)) return null
+    return Math.min(Number(L.w) || 0, Number(R.w) || 0)
+  }
+  if (s.done !== true) return null
+  const rawR = oneRmRepsOf(s)
+  const r = isPerSide(target) ? sideReps(rawR) : rawR
+  if (!(r >= 1)) return null
+  return Number(s.w) || 0
+}
+
+function selectTopWorkSet(en) {
+  const workSets = (Array.isArray(en.sets) ? en.sets : []).filter(
     s => s && phaseForSet(s) === 'work' && modeForSet(s, en.target) === 'reps'
   )
+  let top = null
+  let maxW = -Infinity
+  for (const s of workSets) {
+    const w = workSetWeight(s, en.target)
+    if (w == null) continue
+    // Strict `>` keeps the first completed work set at the session's heaviest weight.
+    if (w > maxW + EPS) {
+      maxW = w
+      top = s
+    }
+  }
+  return top
+}
+
+function evalSet1Entry(w, en, target, { dispTargetW, bwLoad, rpeCapped, minRir }) {
+  const set1 = selectTopWorkSet(en)
   if (!set1) return null
 
   const t = workoutAt(w)

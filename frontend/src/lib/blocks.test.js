@@ -171,20 +171,55 @@ describe('baseline resolution and override', () => {
   })
 })
 
-describe('Set 1 only, exclusions, and rest-pause reps', () => {
-  it('skips warm-up rows and ignores heavier Set 2', () => {
+describe('Top-set selection, exclusions, and rest-pause reps', () => {
+  it('picks the first work set at the session heaviest weight, ignoring ties and lighter back-offs', () => {
     const S = mkState({
       workouts: [
         mkWorkout('w1', '2027-01-06', BENCH, [
           { w: 60, r: 8, done: true, phase: 'warmup' },
-          { w: 90, r: 5, rpe: 8, done: true }, // Set 1
-          { w: 105, r: 5, rpe: 8, done: true }, // Set 2 (must be ignored)
+          { w: 95, r: 5, rpe: 9, done: true },  // first work set at heaviest weight (95)
+          { w: 95, r: 7, rpe: 8, done: true },  // second set at same weight (ignored)
+          { w: 85, r: 12, rpe: 8, done: true }, // lighter back-off with higher e1RM (ignored)
         ]),
       ],
     })
     const res = evalTarget(S, mkBlock1([mkTarget()]), mkTarget(), '2027-01-10')
     expect(res.hit).toBeNull()
-    expect(res.bestBlockE1rm).toBe(estimate1RM(90, 5, 'weighted', 2))
+    expect(res.bestBlockE1rm).toBe(estimate1RM(95, 5, 'weighted', 1))
+  })
+
+  it('handles the 9494 pattern: unrated lighter ramp-up (40 x 8) before top set (80 x 6 @ RPE 9)', () => {
+    const t = mkTarget({ exId: '9494', targetW: 90, targetReps: 6, maxRpe: 9 })
+    const S = mkState({
+      workouts: [
+        mkWorkout('pre9494', '2026-12-18', '9494', [
+          { w: 40, r: 8, done: true },          // unrated unmarked warm-up / ramp-up
+          { w: 80, r: 6, rpe: 9, done: true },  // actual heaviest top set
+        ]),
+      ],
+    })
+    const res = evalTarget(S, mkBlock1([t]), t, '2027-01-04')
+    expect(res.baseline.source).toBe('pre-block')
+    expect(res.baseline.d).toBe('2026-12-18')
+    expect(res.baseline.set.w).toBe(80)
+    expect(res.baseline.set.r).toBe(6)
+    expect(res.baseline.set.rir).toBe(1)
+    expect(res.baseline.e1rm).toBe(estimate1RM(80, 6, 'weighted', 1))
+  })
+
+  it('does not fall back to a lighter rated back-off when the heaviest work set is unrated', () => {
+    const t = mkTarget({ targetW: 100, targetReps: 5, maxRpe: 9 })
+    const S = mkState({
+      workouts: [
+        mkWorkout('w1', '2027-01-06', BENCH, [
+          { w: 100, r: 5, done: true },         // heaviest work set, unrated
+          { w: 80, r: 8, rpe: 8, done: true },  // lighter rated back-off (must not substitute)
+        ]),
+      ],
+    })
+    const res = evalTarget(S, mkBlock1([t]), t, '2027-01-10')
+    expect(res.sessionsCount).toBe(0)
+    expect(res.status).toBe('no_data')
   })
 
   it('excludes deload / no-progression sessions via entry.noProg and w.excludeFromProgression', () => {
