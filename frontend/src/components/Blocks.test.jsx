@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { DEF, useStore } from '../store/useStore.js'
+import { useUI } from '../store/useUI.js'
 import { BLOCK_1_DEFAULTS, blocksOf, evalBlock } from '../lib/blocks.js'
 import { estimate1RM } from '../lib/onerm.ts'
 import { storedWeight } from '../lib/ex-unit.js'
@@ -724,5 +725,90 @@ describe('BlocksSheet & TargetEditor', () => {
       ?.querySelector('.lrow-v')?.textContent
     expect(pickedText).toContain(exerciseNameText(EXIDX[SUPER_BENCH]))
     expect(pickedText).not.toContain(exerciseNameText(EXIDX[BENCH]))
+  })
+
+  it('refuses duplicate (exId, gymId) targets in the same block while allowing distinct gyms and self-edits', () => {
+    const gyms = [
+      { id: 'g1', name: 'Big Gym' },
+      { id: 'g2', name: 'Home Gym' },
+    ]
+    const S = { ...clone(DEF), equipProfiles: gyms, workouts: [] }
+    const existingAll = { id: 't-all', exId: BENCH, targetW: 100, targetReps: 5, maxRpe: 9 }
+    const existingG1 = { id: 't-g1', exId: BENCH, gymId: 'g1', targetW: 105, targetReps: 5, maxRpe: 9 }
+
+    // 1. Adding a second all-gyms target for the same exId is refused
+    const onSave1 = vi.fn()
+    useUI.getState().dismissToast()
+    act(() => root.render(
+      <TargetEditor
+        key="add-1"
+        S={S}
+        block={{ ...activeBlock, targets: [existingAll] }}
+        today="2027-01-04"
+        onSave={onSave1}
+        onCancel={vi.fn()}
+      />
+    ))
+    act(() => host.querySelector('[data-pick-lift="true"]').click())
+    act(() => pickerHandler({ id: BENCH }))
+    setInputValue(host.querySelector('input[aria-label="Total weight (kg)"]'), '110')
+    act(() => host.querySelector('[data-save-target="true"]').click())
+    expect(onSave1).not.toHaveBeenCalled()
+    expect(useUI.getState().toastMsg).toBe('A target for this lift already exists in this block.')
+
+    // 2. Switching to gym 'g1' when only all-gyms exists IS allowed
+    setInputValue(host.querySelector('select[aria-label="Gym filter"]'), 'g1')
+    act(() => host.querySelector('[data-save-target="true"]').click())
+    expect(onSave1).toHaveBeenCalledWith(expect.objectContaining({ exId: BENCH, gymId: 'g1', targetW: 110 }))
+
+    // 3. Adding a second target with the same (exId, gymId: 'g1') is refused; 'g2' is allowed
+    const onSave2 = vi.fn()
+    useUI.getState().dismissToast()
+    act(() => root.render(
+      <TargetEditor
+        key="add-2"
+        S={S}
+        block={{ ...activeBlock, targets: [existingAll, existingG1] }}
+        today="2027-01-04"
+        onSave={onSave2}
+        onCancel={vi.fn()}
+      />
+    ))
+    act(() => host.querySelector('[data-pick-lift="true"]').click())
+    act(() => pickerHandler({ id: BENCH }))
+    setInputValue(host.querySelector('input[aria-label="Total weight (kg)"]'), '115')
+    setInputValue(host.querySelector('select[aria-label="Gym filter"]'), 'g1')
+    act(() => host.querySelector('[data-save-target="true"]').click())
+    expect(onSave2).not.toHaveBeenCalled()
+    expect(useUI.getState().toastMsg).toBe('A target for this lift already exists in this block.')
+
+    setInputValue(host.querySelector('select[aria-label="Gym filter"]'), 'g2')
+    act(() => host.querySelector('[data-save-target="true"]').click())
+    expect(onSave2).toHaveBeenCalledWith(expect.objectContaining({ exId: BENCH, gymId: 'g2', targetW: 115 }))
+
+    // 4. Editing an existing target does NOT collide with itself, but colliding with another target IS refused
+    const onSaveEdit = vi.fn()
+    useUI.getState().dismissToast()
+    act(() => root.render(
+      <TargetEditor
+        key="edit-g1"
+        S={S}
+        block={{ ...activeBlock, targets: [existingAll, existingG1] }}
+        initialTarget={existingG1}
+        today="2027-01-04"
+        onSave={onSaveEdit}
+        onCancel={vi.fn()}
+      />
+    ))
+    setInputValue(host.querySelector('input[aria-label="Total weight (kg)"]'), '112.5')
+    act(() => host.querySelector('[data-save-target="true"]').click())
+    expect(onSaveEdit).toHaveBeenCalledWith(expect.objectContaining({ id: 't-g1', exId: BENCH, gymId: 'g1', targetW: 112.5 }))
+
+    onSaveEdit.mockClear()
+    useUI.getState().dismissToast()
+    setInputValue(host.querySelector('select[aria-label="Gym filter"]'), '')
+    act(() => host.querySelector('[data-save-target="true"]').click())
+    expect(onSaveEdit).not.toHaveBeenCalled()
+    expect(useUI.getState().toastMsg).toBe('A target for this lift already exists in this block.')
   })
 })

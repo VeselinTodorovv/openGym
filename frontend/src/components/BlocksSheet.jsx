@@ -249,6 +249,18 @@ export function TargetEditor({ S, block, initialTarget = null, today = todayISO(
       toast(t('Max RPE must be between 5 and 10.'))
       return
     }
+    const normGym = gymId || null
+    const existingTargets = Array.isArray(block?.targets) ? block.targets : []
+    const isDuplicate = existingTargets.some(
+      existing => existing
+        && existing.id !== initialTarget?.id
+        && existing.exId === exId
+        && (existing.gymId || null) === normGym
+    )
+    if (isDuplicate) {
+      toast(t('A target for this lift already exists in this block.'))
+      return
+    }
     onSave({
       ...(initialTarget?.id ? { id: initialTarget.id } : {}),
       exId,
