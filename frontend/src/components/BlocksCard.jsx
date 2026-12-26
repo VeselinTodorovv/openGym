@@ -51,6 +51,23 @@ export function baselineSourceLabel(source) {
   }
 }
 
+export function formatStallDelta(stallHint) {
+  if (!stallHint || stallHint.e1rmDeltaPct == null || !(stallHint.sessionCount > 0)) return ''
+  const val = Number(stallHint.e1rmDeltaPct)
+  if (!Number.isFinite(val)) return ''
+  const sign = val >= 0 ? '+' : ''
+  return t('{0}% over {1} sessions', `${sign}${val.toFixed(1)}`, stallHint.sessionCount)
+}
+
+export function formatStallData(stallHint) {
+  if (!stallHint) return ''
+  const rpeHint = stallHint.avgRpe != null ? `${t('Avg top-set RPE')} ${fmtNum(stallHint.avgRpe)}` : ''
+  const bwHint = stallHint.bw
+    ? `BW ${fmtNum(stallHint.bw.from)}→${fmtNum(stallHint.bw.to)} ${stallHint.bw.unit} (${stallHint.bw.delta >= 0 ? '+' : ''}${fmtNum(stallHint.bw.delta)})`
+    : ''
+  return [rpeHint, bwHint].filter(Boolean).join(' · ')
+}
+
 function formatHitSet(hit, unit) {
   if (!hit) return ''
   if (hit.sided) {
@@ -121,11 +138,8 @@ export default function BlocksCard({ S, today = todayISO() }) {
             const rpeCap = r.target.maxRpe != null ? ` · RPE ≤ ${fmtNum(r.target.maxRpe)}` : ''
             const baseSrc = baselineSourceLabel(r.baseline.source)
             const baseDate = r.baseline.d ? ` · ${r.baseline.d}` : ''
-            const bwHint = r.stallHint?.bw
-              ? ` · BW ${fmtNum(r.stallHint.bw.from)}→${fmtNum(r.stallHint.bw.to)} ${r.stallHint.bw.unit} (${r.stallHint.bw.delta >= 0 ? '+' : ''}${fmtNum(r.stallHint.bw.delta)})`
-              : ''
-            const rpeHint = r.stallHint?.avgRpe != null ? `${t('Avg top-set RPE')} ${fmtNum(r.stallHint.avgRpe)}` : ''
-            const stallData = [rpeHint, bwHint.replace(/^ · /, '')].filter(Boolean).join(' · ')
+            const stallDelta = r.status === 'stalled' ? formatStallDelta(r.stallHint) : ''
+            const stallData = formatStallData(r.stallHint)
 
             return (
               <div key={r.target.id} className="lrow" data-block-target={r.target.id} style={{ flexDirection: 'column', alignItems: 'stretch', gap: 4, padding: '8px 0' }}>
@@ -134,9 +148,12 @@ export default function BlocksCard({ S, today = todayISO() }) {
                     {name}
                     {r.target.gymId && <span className="dim small"> · {gymNameFor(r.target.gymId)}</span>}
                   </div>
-                  <span className="small" style={{ color: tint, fontWeight: 600, flexShrink: 0 }} data-status={r.status}>
-                    {statusLabel(r.status)}
-                  </span>
+                  <div className="row" style={{ gap: 6, alignItems: 'baseline', flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                    <span className="small" style={{ color: tint, fontWeight: 600 }} data-status={r.status}>
+                      {statusLabel(r.status)}
+                    </span>
+                    {stallDelta && <span className="small dim" data-stall-delta="true">{stallDelta}</span>}
+                  </div>
                 </div>
 
                 <div className="small muted">

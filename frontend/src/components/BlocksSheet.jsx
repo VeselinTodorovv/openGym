@@ -27,7 +27,7 @@ import { gymsOf, gymLabel } from '../lib/gym-inventory.ts'
 import { fmtNum, todayISO } from '../lib/format.ts'
 import { t } from '../lib/i18n.js'
 import { exercisePicker } from '../sheets.jsx'
-import { baselineSourceLabel, blockExerciseName, statusLabel, statusTint } from './BlocksCard.jsx'
+import { baselineSourceLabel, blockExerciseName, formatStallData, formatStallDelta, statusLabel, statusTint } from './BlocksCard.jsx'
 import { Button } from './ui.jsx'
 import Icon from './Icon.jsx'
 
@@ -543,14 +543,17 @@ export function BlocksSheet({ blockId = null, startNew = false, addTarget = fals
                 const name = blockExerciseName(S, r.target.exId)
                 const baseSrc = baselineSourceLabel(r.baseline.source)
                 const baseDate = r.baseline.d ? ` · ${r.baseline.d}` : ''
+                const stallDelta = r.status === 'stalled' ? formatStallDelta(r.stallHint) : ''
+                const stallData = formatStallData(r.stallHint)
                 return (
                   <div key={r.target.id} className="lrow" style={{ gap: 8, alignItems: 'flex-start' }}>
                     <div className="grow" style={{ minWidth: 0 }}>
-                      <div className="row" style={{ gap: 6, alignItems: 'baseline' }}>
+                      <div className="row" style={{ gap: 6, alignItems: 'baseline', flexWrap: 'wrap' }}>
                         <span className="tt">{name}</span>
-                        <span className="small" style={{ color: statusTint(r.status), fontWeight: 600 }}>
+                        <span className="small" style={{ color: statusTint(r.status), fontWeight: 600 }} data-status={r.status}>
                           {statusLabel(r.status)}
                         </span>
+                        {stallDelta && <span className="small dim" data-stall-delta="true">{stallDelta}</span>}
                       </div>
                       <div className="small muted">
                         {fmtNum(r.targetW)} {r.unit} × {r.target.targetReps}
@@ -560,6 +563,9 @@ export function BlocksSheet({ blockId = null, startNew = false, addTarget = fals
                       <div className="small dim">
                         {t('Baseline')}: {r.baseline.e1rm != null ? `${fmtNum(r.baseline.e1rm)} ${r.unit}` : '–'} ({baseSrc}{baseDate})
                       </div>
+                      {r.status === 'stalled' && stallData && (
+                        <div className="small dim" data-stall-hint="true">{stallData}</div>
+                      )}
                       {r.excludedUnratedCount > 0 && (
                         <div className="small dim" data-excluded-unrated={r.excludedUnratedCount}>
                           {excludedUnratedText(r.excludedUnratedCount)}

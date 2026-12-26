@@ -99,9 +99,76 @@ describe('BlocksCard (Home)', () => {
     expect(card.textContent).toContain('e1RM (RIR-adjusted)')
     expect(card.textContent).toContain('pre-block · 2026-12-20')
     expect(card.querySelector('[data-status="stalled"]').textContent).toBe('Stalled')
+    expect(card.querySelector('[data-stall-delta="true"]').textContent).toBe('+1.0% over 4 sessions')
     const hint = card.querySelector('[data-stall-hint="true"]')
     expect(hint.textContent).toContain('Avg top-set RPE')
     expect(hint.textContent).toContain('81.4→80.2 kg')
+  })
+
+  it('shows negative stall delta next to Stalled and omits delta for non-stalled targets', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 130, targetReps: 5, maxRpe: 9 }],
+    }
+    const negS = {
+      ...clone(DEF),
+      workouts: [
+        mkWorkout('m1', '2027-01-04', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+        mkWorkout('m2', '2027-01-11', BENCH, [{ w: 98, r: 5, rpe: 9, done: true }]),
+        mkWorkout('m3', '2027-01-18', BENCH, [{ w: 98, r: 5, rpe: 9, done: true }]),
+        mkWorkout('m4', '2027-01-25', BENCH, [{ w: 98, r: 5, rpe: 9, done: true }]),
+        mkWorkout('m5', '2027-02-01', BENCH, [{ w: 98, r: 5, rpe: 9, done: true }]),
+      ],
+      forkBlocks: [block],
+    }
+    act(() => root.render(<BlocksCard S={negS} today="2027-02-01" />))
+    expect(host.querySelector('[data-status="stalled"]').textContent).toBe('Stalled')
+    expect(host.querySelector('[data-stall-delta="true"]').textContent).toBe('-1.9% over 4 sessions')
+
+    const nonStalledS = {
+      ...clone(DEF),
+      workouts: [mkWorkout('w1', '2027-01-04', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }])],
+      forkBlocks: [block],
+    }
+    act(() => root.render(<BlocksCard S={nonStalledS} today="2027-01-28" />))
+    expect(host.querySelector('[data-stall-delta]')).toBeNull()
+  })
+
+  it('renders one decimal and never rounds +1.96% up to +2% in BlocksCard and BlocksSheet', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 280, targetReps: 1, maxRpe: 10 }],
+    }
+    const S196 = {
+      ...clone(DEF),
+      workouts: [
+        mkWorkout('pre', '2026-12-29', BENCH, [{ w: 250, r: 1, rpe: 10, done: true }]),
+        mkWorkout('w1', '2027-01-04', BENCH, [{ w: 250, r: 1, rpe: 10, done: true }]),
+        mkWorkout('w2', '2027-01-11', BENCH, [{ w: 250, r: 1, rpe: 10, done: true }]),
+        mkWorkout('w3', '2027-01-18', BENCH, [{ w: 250, r: 1, rpe: 10, done: true }]),
+        mkWorkout('w4', '2027-01-25', BENCH, [{ w: 254.9, r: 1, rpe: 10, done: true }]),
+      ],
+      forkBlocks: [block],
+    }
+
+    act(() => root.render(<BlocksCard S={S196} today="2027-01-25" />))
+    expect(host.querySelector('[data-status="stalled"]').textContent).toBe('Stalled')
+    expect(host.querySelector('[data-stall-delta="true"]').textContent).toBe('+1.9% over 4 sessions')
+
+    useStore.setState({ S: S196 })
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-25" close={vi.fn()} />))
+    expect(host.querySelector('[data-status="stalled"]').textContent).toBe('Stalled')
+    expect(host.querySelector('[data-stall-delta="true"]').textContent).toBe('+1.9% over 4 sessions')
+
+    // Flat 0% also renders with one decimal
+    const S0 = {
+      ...S196,
+      workouts: S196.workouts.map(w => w.id === 'w4' ? mkWorkout('w4', '2027-01-25', BENCH, [{ w: 250, r: 1, rpe: 10, done: true }]) : w),
+    }
+    act(() => root.render(<BlocksCard S={S0} today="2027-01-25" />))
+    expect(host.querySelector('[data-stall-delta="true"]').textContent).toBe('+0.0% over 4 sessions')
   })
 
   it('memoizes evalBlock on unrelated state updates and recomputes on workout add and exUnit pin change', () => {
@@ -391,6 +458,37 @@ describe('BlocksSheet & TargetEditor', () => {
     const singleBadge = host.querySelector('[data-excluded-unrated="1"]')
     expect(singleBadge).toBeTruthy()
     expect(singleBadge.textContent).toBe('1 in-block session excluded (unrated top set)')
+  })
+
+  it('shows stall delta next to Stalled and data-only stall hint in BlocksSheet', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 130, targetReps: 5, maxRpe: 9 }],
+    }
+    useStore.setState({
+      S: {
+        ...clone(DEF),
+        bodyweight: [
+          { d: '2027-01-04', w: 81.4, t: 1 },
+          { d: '2027-01-28', w: 80.2, t: 2 },
+        ],
+        workouts: [
+          mkWorkout('pre', '2026-12-20', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+          mkWorkout('w1', '2027-01-04', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+          mkWorkout('w2', '2027-01-11', BENCH, [{ w: 100.5, r: 5, rpe: 9, done: true }]),
+          mkWorkout('w3', '2027-01-18', BENCH, [{ w: 101.1, r: 5, rpe: 9, done: true }]),
+          mkWorkout('w4', '2027-01-28', BENCH, [{ w: 101.1, r: 5, rpe: 9, done: true }]),
+        ],
+        forkBlocks: [block],
+      },
+    })
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-28" close={vi.fn()} />))
+    expect(host.querySelector('[data-status="stalled"]').textContent).toBe('Stalled')
+    expect(host.querySelector('[data-stall-delta="true"]').textContent).toBe('+1.1% over 4 sessions')
+    const hint = host.querySelector('[data-stall-hint="true"]')
+    expect(hint.textContent).toContain('Avg top-set RPE')
+    expect(hint.textContent).toContain('81.4→80.2 kg')
   })
 
   it('memoizes evalBlock across UI draft edits', () => {

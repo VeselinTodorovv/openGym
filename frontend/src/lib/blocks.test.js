@@ -550,6 +550,7 @@ describe('sawtooth immunity, true stall + data-only hint, and low exposure guard
     const res = evalTarget(S, mkBlock1([t]), t, '2027-01-28')
     expect(res.bestBlockE1rm).toBe(estimate1RM(103, 5, 'weighted', 1))
     expect(res.status).not.toBe('stalled')
+    expect(res.stallHint).toBeNull()
   })
 
   it('flags Stalled on a true flatline sawtooth and includes data-only stallHint', () => {
@@ -576,6 +577,70 @@ describe('sawtooth immunity, true stall + data-only hint, and low exposure guard
     expect(res.stallHint).toBeTruthy()
     expect(res.stallHint.avgRpe).toBeGreaterThan(8)
     expect(res.stallHint.bw).toEqual({ from: 81.4, to: 80.2, delta: -1.2, unit: 'kg' })
+    expect(res.stallHint.refE1rm).toBe(estimate1RM(100, 5, 'weighted', 1.5))
+    expect(res.stallHint.winBest).toBe(estimate1RM(101, 5, 'weighted', 1.5))
+    expect(res.stallHint.e1rmDeltaPct).toBe(
+      Math.round(((res.stallHint.winBest - res.stallHint.refE1rm) / res.stallHint.refE1rm) * 1000) / 10
+    )
+    expect(res.stallHint.e1rmDeltaPct).toBeGreaterThan(0)
+    expect(res.stallHint.e1rmDeltaPct).toBeLessThan(2)
+  })
+
+  it('reports stallHint.e1rmDeltaPct for positive (<2%), flat (0 without -0), and negative stall windows', () => {
+    const t = mkTarget({ targetW: 130, targetReps: 5, maxRpe: 9 })
+    const run = (w4, wPrev = 100) => {
+      const S = mkState({
+        workouts: [
+          mkWorkout('pre', '2026-12-29', BENCH, [{ w: wPrev, r: 5, rpe: 9, done: true }]),
+          mkWorkout('m1', '2027-01-04', BENCH, [{ w: wPrev, r: 5, rpe: 9, done: true }]),
+          mkWorkout('m2', '2027-01-11', BENCH, [{ w: wPrev, r: 5, rpe: 9, done: true }]),
+          mkWorkout('m3', '2027-01-18', BENCH, [{ w: wPrev, r: 5, rpe: 9, done: true }]),
+          mkWorkout('m4', '2027-01-25', BENCH, [{ w: w4, r: 5, rpe: 9, done: true }]),
+        ],
+      })
+      return evalTarget(S, mkBlock1([t]), t, '2027-01-25')
+    }
+
+    const pos = run(101.1)
+    expect(pos.status).toBe('stalled')
+    expect(pos.stallHint.sessionCount).toBe(4)
+    expect(pos.stallHint.e1rmDeltaPct).toBe(1.1)
+
+    const flat = run(100)
+    expect(flat.status).toBe('stalled')
+    expect(Object.is(flat.stallHint.e1rmDeltaPct, 0)).toBe(true)
+
+    const negState = mkState({
+      workouts: [
+        mkWorkout('m1', '2027-01-04', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+        mkWorkout('m2', '2027-01-11', BENCH, [{ w: 98, r: 5, rpe: 9, done: true }]),
+        mkWorkout('m3', '2027-01-18', BENCH, [{ w: 98, r: 5, rpe: 9, done: true }]),
+        mkWorkout('m4', '2027-01-25', BENCH, [{ w: 98, r: 5, rpe: 9, done: true }]),
+        mkWorkout('m5', '2027-02-01', BENCH, [{ w: 98, r: 5, rpe: 9, done: true }]),
+      ],
+    })
+    const neg = evalTarget(negState, mkBlock1([t]), t, '2027-02-01')
+    expect(neg.status).toBe('stalled')
+    expect(neg.stallHint.sessionCount).toBe(4)
+    expect(neg.stallHint.e1rmDeltaPct).toBe(-1.9)
+
+    // +1.96% single-rep stall (250.0 -> 254.9 kg @ RPE 10, RIR 0): never rounds up to 2.0
+    const t196 = mkTarget({ targetW: 280, targetReps: 1, maxRpe: 10 })
+    const s196 = mkState({
+      workouts: [
+        mkWorkout('pre', '2026-12-29', BENCH, [{ w: 250, r: 1, rpe: 10, done: true }]),
+        mkWorkout('m1', '2027-01-04', BENCH, [{ w: 250, r: 1, rpe: 10, done: true }]),
+        mkWorkout('m2', '2027-01-11', BENCH, [{ w: 250, r: 1, rpe: 10, done: true }]),
+        mkWorkout('m3', '2027-01-18', BENCH, [{ w: 250, r: 1, rpe: 10, done: true }]),
+        mkWorkout('m4', '2027-01-25', BENCH, [{ w: 254.9, r: 1, rpe: 10, done: true }]),
+      ],
+    })
+    const res196 = evalTarget(s196, mkBlock1([t196]), t196, '2027-01-25')
+    expect(res196.status).toBe('stalled')
+    expect(res196.stallHint.refE1rm).toBe(250)
+    expect(res196.stallHint.winBest).toBe(254.9)
+    expect(res196.stallHint.sessionCount).toBe(4)
+    expect(res196.stallHint.e1rmDeltaPct).toBe(1.9)
   })
 
   it('suppresses Stalled when Low exposure applies (< 2 sessions in last 21 days)', () => {

@@ -518,6 +518,8 @@ export function evalTarget(S, rawBlock, rawTarget, today = todayISO()) {
 
   let isStalled = false
   let stallWin = null
+  let stallRefE1rm = null
+  let stallWinBest = null
   if (!isLowExposure) {
     const E = inBlock.filter(o => o.e1rm != null)
     let k = -1
@@ -535,6 +537,8 @@ export function evalTarget(S, rawBlock, rawTarget, today = todayISO()) {
       if (refE1rm != null && refE1rm > 0 && winBest < STALL_FACTOR * refE1rm) {
         isStalled = true
         stallWin = win
+        stallRefE1rm = refE1rm
+        stallWinBest = winBest
       }
     }
   }
@@ -579,7 +583,13 @@ export function evalTarget(S, rawBlock, rawTarget, today = todayISO()) {
         bw = { from: rFrom, to: rTo, delta: round1(rTo - rFrom), unit: profileUnit(S) }
       }
     }
-    stallHint = { from: winStart, to: winEnd, sessionCount: stallWin.length, ratedCount: rated.length, avgRpe, bw }
+    const rawPct = stallRefE1rm > 0 && stallWinBest != null
+      ? ((stallWinBest - stallRefE1rm) / stallRefE1rm) * 100
+      : null
+    const roundedPct = rawPct != null ? round1(rawPct) : null
+    const cappedPct = rawPct != null && rawPct < 2 ? Math.min(1.9, roundedPct) : roundedPct
+    const e1rmDeltaPct = cappedPct === 0 ? 0 : cappedPct
+    stallHint = { from: winStart, to: winEnd, sessionCount: stallWin.length, ratedCount: rated.length, refE1rm: stallRefE1rm, winBest: stallWinBest, e1rmDeltaPct, avgRpe, bw }
   }
 
   return {
