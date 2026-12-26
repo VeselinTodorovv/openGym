@@ -144,6 +144,7 @@ export function TargetEditor({ S, block, initialTarget = null, today = todayISO(
     if (!initialTarget?.exId) return ''
     return String(shownWeight(S, initialTarget.exId, initialTarget.targetW))
   })
+  const [perSideDraft, setPerSideDraft] = useState(null)
   const [repsStr, setRepsStr] = useState(() => (initialTarget?.targetReps != null ? String(initialTarget.targetReps) : '6'))
   const [maxRpeStr, setMaxRpeStr] = useState(() => (initialTarget?.maxRpe != null ? String(initialTarget.maxRpe) : '9'))
 
@@ -170,6 +171,7 @@ export function TargetEditor({ S, block, initialTarget = null, today = todayISO(
   const perSideShown = loadKind === 'pairs'
     ? (parsedTotal == null ? '' : (shownTotal > baseW ? round2((shownTotal - baseW) / 2) : 0))
     : null
+  const perSideValue = perSideDraft !== null ? perSideDraft : perSideShown
   const loadInfo = exId ? rowLoad(loadKind, shownTotal, baseW, inv) : null
   const plateLine = loadInfo ? plateText(loadInfo, { unit, base: baseW, first: true, bar }) : ''
   const storedTotalVal = exId ? storedWeight(S, exId, shownTotal) : shownTotal
@@ -218,6 +220,7 @@ export function TargetEditor({ S, block, initialTarget = null, today = todayISO(
     const p = exercisePicker(picked => {
       p.close()
       setExId(picked.id)
+      setPerSideDraft(null)
       const seed = S?.exWeights?.[picked.id]?.w
       if (typeof seed === 'number' && seed > 0 && !totalStr) {
         setTotalStr(String(shownWeight(S, picked.id, seed)))
@@ -226,6 +229,7 @@ export function TargetEditor({ S, block, initialTarget = null, today = todayISO(
   }
 
   const onPerSideChange = raw => {
+    setPerSideDraft(raw)
     const ps = parseOptionalNum(raw)
     if (ps == null) {
       setTotalStr(baseW > 0 ? String(baseW) : '')
@@ -291,8 +295,9 @@ export function TargetEditor({ S, block, initialTarget = null, today = todayISO(
             step="0.25"
             min="0"
             aria-label={t('Per side ({0})', unit)}
-            value={perSideShown}
+            value={perSideValue}
             onChange={e => onPerSideChange(e.target.value)}
+            onBlur={() => setPerSideDraft(null)}
           />
         </label>
       )}
@@ -306,7 +311,7 @@ export function TargetEditor({ S, block, initialTarget = null, today = todayISO(
           min="0"
           aria-label={t('Total weight ({0})', unit)}
           value={totalStr}
-          onChange={e => setTotalStr(e.target.value)}
+          onChange={e => { setPerSideDraft(null); setTotalStr(e.target.value) }}
         />
       </label>
 

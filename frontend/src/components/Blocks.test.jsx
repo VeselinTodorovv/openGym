@@ -354,6 +354,52 @@ describe('BlocksSheet & TargetEditor', () => {
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ exId: TBAR, targetW: 27.5, targetReps: 8 }))
   })
 
+  it('keeps Per side input empty when cleared (no auto-inserted 0) and syncs cleanly on type, total edit, and blur', () => {
+    const S = {
+      ...clone(DEF),
+      exShownName: { [TBAR]: 'Panatta T Bar Row' },
+      loadKind: { [TBAR]: { kind: 'pairs', _ts: 1 } },
+      barWeights: { [TBAR]: 34 },
+      workouts: [mkWorkout('w1', '2026-12-19', TBAR, [{ w: 84, r: 8, rpe: 8, done: true }])],
+    }
+    act(() => root.render(
+      <TargetEditor
+        S={S}
+        block={activeBlock}
+        initialTarget={{ id: 't1', exId: TBAR, targetW: 84, targetReps: 8, maxRpe: 9 }}
+        today="2027-01-04"
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    ))
+
+    const perSideInput = host.querySelector('input[aria-label="Per side (kg)"]')
+    const totalInput = host.querySelector('input[aria-label="Total weight (kg)"]')
+    expect(perSideInput.value).toBe('25')
+    expect(totalInput.value).toBe('84')
+
+    // Clearing Per side keeps it visually empty while Total weight drops to base 34 ("Bar only")
+    setInputValue(perSideInput, '')
+    expect(perSideInput.value).toBe('')
+    expect(totalInput.value).toBe('34')
+    expect(host.querySelector('[data-plate-line="true"]').textContent).toContain('Bar only')
+
+    // Typing 35 shows "35" (never "035") and updates Total weight to 104
+    setInputValue(perSideInput, '35')
+    expect(perSideInput.value).toBe('35')
+    expect(totalInput.value).toBe('104')
+
+    // Editing Total weight directly clears the draft and updates Per side
+    setInputValue(totalInput, '94')
+    expect(perSideInput.value).toBe('30')
+
+    // Clearing Per side then blurring syncs it back to "0" (matching base 34)
+    setInputValue(perSideInput, '')
+    expect(perSideInput.value).toBe('')
+    act(() => { perSideInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true })) })
+    expect(perSideInput.value).toBe('0')
+  })
+
   it('shows plates (not "Bar only") for migrated 1194 total load (set.w 84, bar 34 -> 25 per side)', () => {
     const S = {
       ...clone(DEF),
