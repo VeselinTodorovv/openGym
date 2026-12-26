@@ -811,4 +811,110 @@ describe('BlocksSheet & TargetEditor', () => {
     expect(onSaveEdit).not.toHaveBeenCalled()
     expect(useUI.getState().toastMsg).toBe('A target for this lift already exists in this block.')
   })
+
+  it('shows · +N active on BlocksCard only when multiple blocks are active', () => {
+    const b1 = { id: 'b1', name: 'Block 1', startDate: '2027-01-04', endDate: '2027-03-28', closedAt: null, note: '', targets: [] }
+    const b2 = { id: 'b2', name: 'Block 2', startDate: '2027-02-01', endDate: '2027-04-30', closedAt: null, note: '', targets: [] }
+    const b3 = { id: 'b3', name: 'Block 3', startDate: '2027-02-10', endDate: '2027-05-01', closedAt: null, note: '', targets: [] }
+    const bClosed = { id: 'bc', name: 'Closed', startDate: '2027-01-04', endDate: '2027-03-28', closedAt: '2027-02-01', note: '', targets: [] }
+    const bUp1 = { id: 'u1', name: 'Up 1', startDate: '2027-06-01', endDate: '2027-08-01', closedAt: null, note: '', targets: [] }
+    const bUp2 = { id: 'u2', name: 'Up 2', startDate: '2027-06-15', endDate: '2027-08-15', closedAt: null, note: '', targets: [] }
+
+    // 2 active -> · +1 active
+    act(() => root.render(<BlocksCard S={{ ...clone(DEF), workouts: [], forkBlocks: [b1, b2, bClosed, bUp1] }} today="2027-02-15" />))
+    expect(host.textContent).toContain('· +1 active')
+
+    // 3 active -> · +2 active
+    act(() => root.render(<BlocksCard S={{ ...clone(DEF), workouts: [], forkBlocks: [b1, b2, b3] }} today="2027-02-15" />))
+    expect(host.textContent).toContain('· +2 active')
+
+    // 1 active alongside closed + upcoming -> no +N active
+    act(() => root.render(<BlocksCard S={{ ...clone(DEF), workouts: [], forkBlocks: [b1, bClosed, bUp1] }} today="2027-02-15" />))
+    expect(host.textContent).not.toMatch(/\+\d+ active/)
+
+    // 2 upcoming (0 active) -> no +N active
+    act(() => root.render(<BlocksCard S={{ ...clone(DEF), workouts: [], forkBlocks: [bUp1, bUp2] }} today="2027-02-15" />))
+    expect(host.textContent).not.toMatch(/\+\d+ active/)
+  })
+
+  it('shows a non-blocking overlap notice in block create/edit and ignores closed blocks', () => {
+    const bOpen = { id: 'b-open', name: 'Spring Block', startDate: '2027-01-04', endDate: '2027-03-28', closedAt: null, note: '', targets: [] }
+    const bClosed = { id: 'b-closed', name: 'Old Closed', startDate: '2027-01-04', endDate: '2027-03-28', closedAt: '2027-01-20', note: '', targets: [] }
+    useStore.setState({ S: { ...clone(DEF), workouts: [], forkBlocks: [bOpen, bClosed] } })
+
+    // Create mode overlapping bOpen (and ignoring bClosed)
+    act(() => root.render(<BlocksSheet startNew today="2027-01-15" close={vi.fn()} />))
+    setInputValue(host.querySelector('input[aria-label="Block name"]'), 'Overlap Draft')
+    setInputValue(host.querySelector('input[aria-label="Start date"]'), '2027-02-01')
+    setInputValue(host.querySelector('input[aria-label="End date"]'), '2027-04-15')
+    const notice = host.querySelector('[data-block-overlap-notice="true"]')
+    expect(notice).toBeTruthy()
+    expect(notice.textContent).toContain('Spring Block')
+    expect(notice.textContent).not.toContain('Old Closed')
+
+    // Non-blocking: submitting still creates the block
+    const submitBtn = [...host.querySelectorAll('button[type="submit"]')].find(b => b.textContent.includes('Create block'))
+    act(() => submitBtn.click())
+    expect(blocksOf(useStore.getState().S)).toHaveLength(3)
+
+    // Edit mode: editing bOpen with non-overlapping dates does not warn about itself
+    act(() => root.render(<BlocksSheet key="edit-self" blockId="b-open" today="2027-01-15" close={vi.fn()} />))
+    act(() => host.querySelector('button[aria-label="Edit block"]').click())
+    setInputValue(host.querySelector('input[aria-label="End date"]'), '2027-01-25')
+    expect(host.querySelector('[data-block-overlap-notice]')).toBeNull()
+
+    // Editing bOpen to overlap "Overlap Draft" warns and still saves
+    setInputValue(host.querySelector('input[aria-label="End date"]'), '2027-03-01')
+    const editNotice = host.querySelector('[data-block-overlap-notice="true"]')
+    expect(editNotice).toBeTruthy()
+    expect(editNotice.textContent).toContain('Overlap Draft')
+    const saveBtn = [...host.querySelectorAll('button[type="submit"]')].find(b => b.textContent.includes('Save block'))
+    act(() => saveBtn.click())
+    expect(blocksOf(useStore.getState().S).find(b => b.id === 'b-open').endDate).toBe('2027-03-01')
+  })
+
+  it('displays gym name on BlocksSheet target rows for gym-specific targets only', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [
+        { id: 't-all', exId: BENCH, targetW: 100, targetReps: 5, maxRpe: 9 },
+        { id: 't-g1', exId: BENCH, gymId: 'g1', targetW: 105, targetReps: 5, maxRpe: 9 },
+      ],
+    }
+    useStore.setState({
+      S: {
+        ...clone(DEF),
+        equipProfiles: [{ id: 'g1', name: 'Big Gym' }],
+        workouts: [],
+        forkBlocks: [block],
+      },
+    })
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-15" close={vi.fn()} />))
+    const gymBadges = host.querySelectorAll('[data-target-gym]')
+    expect(gymBadges).toHaveLength(1)
+    expect(gymBadges[0].getAttribute('data-target-gym')).toBe('g1')
+    expect(gymBadges[0].textContent).toBe(' · Big Gym')
+  })
+
+  it('defaults BlocksSheet selection to activeOrUpcomingBlock, honoring explicit blockId and falling back to blocks[0]', () => {
+    const ended = { id: 'b-ended', name: 'Ended Block', startDate: '2026-09-01', endDate: '2026-11-30', closedAt: null, note: '', targets: [] }
+    const active = { id: 'b-active', name: 'Active Block', startDate: '2027-01-04', endDate: '2027-03-28', closedAt: null, note: '', targets: [] }
+    useStore.setState({ S: { ...clone(DEF), workouts: [], forkBlocks: [ended, active] } })
+
+    // No blockId -> selects active block
+    act(() => root.render(<BlocksSheet key="def-active" today="2027-01-15" close={vi.fn()} />))
+    expect(host.querySelector('.chip.on').textContent).toBe('Active Block')
+
+    // Explicit blockId -> honors it
+    act(() => root.render(<BlocksSheet key="def-explicit" blockId="b-ended" today="2027-01-15" close={vi.fn()} />))
+    expect(host.querySelector('.chip.on').textContent).toBe('Ended Block')
+
+    // No active or upcoming -> falls back to blocks[0]
+    act(() => {
+      useStore.setState({ S: { ...clone(DEF), workouts: [], forkBlocks: [ended] } })
+      root.render(<BlocksSheet key="def-fallback" today="2027-01-15" close={vi.fn()} />)
+    })
+    expect(host.querySelector('.chip.on').textContent).toBe('Ended Block')
+  })
 })

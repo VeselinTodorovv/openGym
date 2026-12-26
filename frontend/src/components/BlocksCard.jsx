@@ -2,7 +2,7 @@
 // Always renders: shows a compact "Start a training block" prompt when no block is active or
 // upcoming, and lazily imports `BlocksSheet.jsx` on tap so Home stays decoupled from `sheets.jsx`.
 import { useMemo } from 'react'
-import { activeOrUpcomingBlock, evalBlock } from '../lib/blocks.js'
+import { activeOrUpcomingBlock, blockLifecycle, blocksOf, evalBlock } from '../lib/blocks.js'
 import { EXIDX } from '../lib/exercises.ts'
 import { exerciseNameText, fmtDate, fmtNum, todayISO } from '../lib/format.ts'
 import { gymsOf, gymLabel } from '../lib/gym-inventory.ts'
@@ -88,6 +88,11 @@ export default function BlocksCard({ S, today = todayISO() }) {
     () => (active ? evalBlock(S, active, today) : null),
     [active, S?.workouts, S?.bodyweight, S?.unit, S?.exUnit, S?.dbLoad, S?.exGym, S?.customEx, today] // eslint-disable-line react-hooks/exhaustive-deps
   )
+  const otherActiveCount = useMemo(() => {
+    if (!active || blockLifecycle(active, today) !== 'active') return 0
+    const activeCount = blocksOf(S).filter(b => blockLifecycle(b, today) === 'active').length
+    return Math.max(0, activeCount - 1)
+  }, [active, S?.forkBlocks, today]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!active) {
     return (
@@ -117,7 +122,7 @@ export default function BlocksCard({ S, today = todayISO() }) {
       <CardHead
         icon="target"
         tint="var(--blue)"
-        eyebrow={`${lifecycleText} · ${dateSpan}${ev.lifecycle === 'active' ? ` · ${pctElapsed}%` : ''}`}
+        eyebrow={`${lifecycleText} · ${dateSpan}${ev.lifecycle === 'active' ? ` · ${pctElapsed}%` : ''}${otherActiveCount > 0 ? ` · ${t('+{0} active', otherActiveCount)}` : ''}`}
         title={active.name}
         sub={ev.totalTargets > 0 ? `${ev.hitCount}/${ev.totalTargets} ${t('hit')}` : undefined}
         open={{ onClick: () => openBlocks({ blockId: active.id }) }}

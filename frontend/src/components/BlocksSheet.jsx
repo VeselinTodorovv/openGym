@@ -4,6 +4,7 @@ import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import {
   BLOCK_1_DEFAULTS,
+  activeOrUpcomingBlock,
   addBlock,
   baselineOverrideE1rm,
   blockLifecycle,
@@ -458,7 +459,9 @@ export function BlocksSheet({ blockId = null, startNew = false, addTarget = fals
     [S?.forkBlocks] // eslint-disable-line react-hooks/exhaustive-deps
   )
 
-  const [selectedId, setSelectedId] = useState(() => blockId || blocks[0]?.id || null)
+  const [selectedId, setSelectedId] = useState(
+    () => blockId || activeOrUpcomingBlock(S, today)?.id || blocks[0]?.id || null
+  )
   const [creating, setCreating] = useState(() => Boolean(startNew || blocks.length === 0))
   const [editingMeta, setEditingMeta] = useState(false)
   const [targetForm, setTargetForm] = useState(() => (addTarget ? { mode: 'add', target: null } : null))
@@ -474,6 +477,22 @@ export function BlocksSheet({ blockId = null, startNew = false, addTarget = fals
     [selected, S?.workouts, S?.bodyweight, S?.unit, S?.exUnit, S?.dbLoad, S?.exGym, S?.customEx, today] // eslint-disable-line react-hooks/exhaustive-deps
   )
   const lifecycle = selected ? blockLifecycle(selected, today) : null
+  const overlappingBlocks = useMemo(() => {
+    if (!(creating || editingMeta)) return []
+    if (!draft.startDate || !draft.endDate || draft.endDate < draft.startDate) return []
+    const excludeId = editingMeta ? selected?.id : null
+    return blocks.filter(
+      b => b.id !== excludeId
+        && b.closedAt == null
+        && b.startDate <= draft.endDate
+        && draft.startDate <= b.endDate
+    )
+  }, [creating, editingMeta, draft.startDate, draft.endDate, blocks, selected?.id])
+  const gyms = gymsOf(S)
+  const gymNameFor = id => {
+    const g = gyms.find(x => x.id === id)
+    return g ? gymLabel(g) : id
+  }
 
   const startCreate = () => {
     setDraft(defaultBlockDraft(blocks.length))
@@ -582,6 +601,11 @@ export function BlocksSheet({ blockId = null, startNew = false, addTarget = fals
             <span className="small dim">{t('Note (optional)')}</span>
             <input className="input" aria-label={t('Block note')} value={draft.note} onChange={e => setDraft(d => ({ ...d, note: e.target.value }))} />
           </label>
+          {overlappingBlocks.length > 0 && (
+            <div className="small" data-block-overlap-notice="true" style={{ color: 'var(--orange, var(--amber, #d97706))' }}>
+              {t('Overlaps with {0}', overlappingBlocks.map(b => `${b.name} (${b.startDate} – ${b.endDate})`).join(', '))}
+            </div>
+          )}
           <div className="row" style={{ gap: 8 }}>
             {blocks.length > 0 && (
               <Button type="button" variant="ghost" onClick={() => { setCreating(false); setEditingMeta(false) }}>{t('Cancel')}</Button>
@@ -630,7 +654,10 @@ export function BlocksSheet({ blockId = null, startNew = false, addTarget = fals
                   <div key={r.target.id} className="lrow" style={{ gap: 8, alignItems: 'flex-start' }}>
                     <div className="grow" style={{ minWidth: 0 }}>
                       <div className="row" style={{ gap: 6, alignItems: 'baseline', flexWrap: 'wrap' }}>
-                        <span className="tt">{name}</span>
+                        <span className="tt">
+                          {name}
+                          {r.target.gymId && <span className="dim small" data-target-gym={r.target.gymId}> · {gymNameFor(r.target.gymId)}</span>}
+                        </span>
                         <span className="small" style={{ color: statusTint(r.status), fontWeight: 600 }} data-status={r.status}>
                           {statusLabel(r.status)}
                         </span>
