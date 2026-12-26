@@ -44,6 +44,7 @@ export const BEHIND_MIN_SESSIONS = 3
 export const PACE_TOLERANCE = 0.10
 export const HIT_WEIGHT_TOLERANCE = 0.05
 export const BW_HINT_MAX_GAP_DAYS = 14
+export const MAX_BLOCK_WEIGHT = 10000
 export { WEIGHTED_REP_CAP, storedWeight }
 
 const DAY_MS = 86400000
@@ -51,7 +52,11 @@ const ISO_RE = /^\d{4}-\d{2}-\d{2}$/
 const EPS = 1e-9
 
 const noonMs = iso => Date.parse(iso + 'T12:00:00Z')
-const round1 = n => Math.round(n * 10) / 10
+const round1 = n => {
+  if (!Number.isFinite(n)) return null
+  const r = Math.round(n * 10) / 10
+  return Number.isFinite(r) ? r : null
+}
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 const minISO = (a, b) => (a <= b ? a : b)
 
@@ -90,11 +95,11 @@ export function normClosedDate(v) {
  */
 export function normBaselineOverride(v) {
   if (v == null) return null
-  if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? v : null
+  if (typeof v === 'number') return Number.isFinite(v) && v > 0 && v <= MAX_BLOCK_WEIGHT ? v : null
   if (typeof v !== 'object' || Array.isArray(v)) return null
   const w = Number(v.w)
   const r = Math.round(Number(v.r))
-  if (!Number.isFinite(w) || w < 0 || !Number.isFinite(r) || r < 1) return null
+  if (!Number.isFinite(w) || w < 0 || w > MAX_BLOCK_WEIGHT || !Number.isFinite(r) || r < 1) return null
   let rpe = null
   if (v.rpe != null && v.rpe !== '') {
     const rv = Number(v.rpe)
@@ -112,7 +117,7 @@ export function normTarget(raw) {
   if (!id || !exId) return null
   const targetW = Number(raw.targetW)
   const targetReps = Math.round(Number(raw.targetReps))
-  if (!Number.isFinite(targetW) || targetW < 0) return null
+  if (!Number.isFinite(targetW) || targetW < 0 || targetW > MAX_BLOCK_WEIGHT) return null
   if (!Number.isFinite(targetReps) || targetReps < 1) return null
   let maxRpe = null
   if (raw.maxRpe != null && raw.maxRpe !== '') {
@@ -580,14 +585,17 @@ export function evalTarget(S, rawBlock, rawTarget, today = todayISO()) {
       if (Number.isFinite(from) && Number.isFinite(to)) {
         const rFrom = round1(from)
         const rTo = round1(to)
-        bw = { from: rFrom, to: rTo, delta: round1(rTo - rFrom), unit: profileUnit(S) }
+        const delta = rFrom != null && rTo != null ? round1(rTo - rFrom) : null
+        if (rFrom != null && rTo != null && delta != null) {
+          bw = { from: rFrom, to: rTo, delta, unit: profileUnit(S) }
+        }
       }
     }
     const rawPct = stallRefE1rm > 0 && stallWinBest != null
       ? ((stallWinBest - stallRefE1rm) / stallRefE1rm) * 100
       : null
     const roundedPct = rawPct != null ? round1(rawPct) : null
-    const cappedPct = rawPct != null && rawPct < 2 ? Math.min(1.9, roundedPct) : roundedPct
+    const cappedPct = roundedPct != null && rawPct < 2 ? Math.min(1.9, roundedPct) : roundedPct
     const e1rmDeltaPct = cappedPct === 0 ? 0 : cappedPct
     stallHint = { from: winStart, to: winEnd, sessionCount: stallWin.length, ratedCount: rated.length, refE1rm: stallRefE1rm, winBest: stallWinBest, e1rmDeltaPct, avgRpe, bw }
   }
@@ -699,8 +707,11 @@ export function recentTopSetRpes(S, exId, { gymId = null, limit = 3 } = {}) {
         if (rir != null) rpe = 10 - rir
       }
       if (rpe != null) {
-        picked = { d: w.d, rpe: Math.round(rpe * 10) / 10 }
-        break
+        const roundedRpe = round1(rpe)
+        if (roundedRpe != null) {
+          picked = { d: w.d, rpe: roundedRpe }
+          break
+        }
       }
     }
     if (picked) out.push(picked)

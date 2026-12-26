@@ -19,6 +19,9 @@ import {
   workoutBlockUnratedExclusions,
   recentTopSetRpes,
   baselineOverrideE1rm,
+  normTarget,
+  normBaselineOverride,
+  MAX_BLOCK_WEIGHT,
 } from './blocks.js'
 import { estimate1RM } from './onerm.ts'
 import { storedWeight, shownWeight } from './ex-unit.js'
@@ -884,5 +887,41 @@ describe('malformed S.forkBlocks tolerance, CRUD, workoutBlockHits, and backup r
     const ev = evalBlock(read.state, read.state.forkBlocks[0], '2027-01-10')
     expect(ev.block.startDate).toBe('2027-01-04')
     expect(ev.block.endDate).toBe('2027-03-28')
+  })
+
+  it('bounds targetW and baselineOverride to MAX_BLOCK_WEIGHT and drops non-finite stallHint.bw', () => {
+    expect(normTarget(mkTarget({ targetW: MAX_BLOCK_WEIGHT }))).toBeTruthy()
+    expect(normTarget(mkTarget({ targetW: MAX_BLOCK_WEIGHT + 1 }))).toBeNull()
+    expect(normTarget(mkTarget({ targetW: 1e308 }))).toBeNull()
+
+    expect(normBaselineOverride(MAX_BLOCK_WEIGHT)).toBe(MAX_BLOCK_WEIGHT)
+    expect(normBaselineOverride(MAX_BLOCK_WEIGHT + 1)).toBeNull()
+    expect(normBaselineOverride(1e308)).toBeNull()
+    expect(normBaselineOverride(Number.MAX_VALUE)).toBeNull()
+    expect(normBaselineOverride({ w: MAX_BLOCK_WEIGHT + 1, r: 5 })).toBeNull()
+    expect(normBaselineOverride({ w: 1e308, r: 5 })).toBeNull()
+
+    const S = mkState()
+    expect(baselineOverrideE1rm(S, BENCH, 1e308)).toBeNull()
+    expect(baselineOverrideE1rm(S, BENCH, Number.MAX_VALUE)).toBeNull()
+    expect(baselineOverrideE1rm(S, BENCH, { w: 1e308, r: 5 })).toBeNull()
+
+    // Weigh-ins overflowing round1 drop stallHint.bw cleanly instead of leaking Infinity/NaN
+    const stallTarget = mkTarget({ targetW: 130, targetReps: 5, maxRpe: 9 })
+    const stallS = mkState({
+      bodyweight: [
+        { d: '2027-01-04', w: 1e308, t: Date.parse('2027-01-04T08:00:00Z') },
+        { d: '2027-01-28', w: 1e308, t: Date.parse('2027-01-28T08:00:00Z') },
+      ],
+      workouts: [
+        mkWorkout('w1', '2027-01-04', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+        mkWorkout('w2', '2027-01-11', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+        mkWorkout('w3', '2027-01-18', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+        mkWorkout('w4', '2027-01-28', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+      ],
+    })
+    const res = evalTarget(stallS, mkBlock1([stallTarget]), stallTarget, '2027-01-28')
+    expect(res.status).toBe('stalled')
+    expect(res.stallHint.bw).toBeNull()
   })
 })
