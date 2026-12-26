@@ -26,6 +26,9 @@ import { isPerSide } from '../lib/history.ts'
 import { gymsOf, gymLabel } from '../lib/gym-inventory.ts'
 import { fmtNum, todayISO } from '../lib/format.ts'
 import { t } from '../lib/i18n.js'
+import { useStatsPick } from '../lib/stats-pick.ts'
+import { closeThenNav } from '../lib/nav.js'
+import { nameIn } from '../lib/a11y-name.js'
 import { exercisePicker } from '../sheets.jsx'
 import { baselineSourceLabel, blockExerciseName, formatStallData, formatStallDelta, statusLabel, statusTint } from './BlocksCard.jsx'
 import { Button } from './ui.jsx'
@@ -55,6 +58,62 @@ function excludedUnratedText(count) {
   return count === 1
     ? t('1 in-block session excluded (unrated top set)')
     : t('{0} in-block sessions excluded (unrated top sets)', count)
+}
+
+function TargetSparkline({ series, tint, unit }) {
+  if (!Array.isArray(series) || series.length === 0) return null
+  const W = 120
+  const H = 24
+  const PX = 4
+  const PY = 4
+  const vals = series.map(p => p.e1rm)
+  const first = vals[0]
+  const last = vals[vals.length - 1]
+  const label = series.length === 1
+    ? `${t('e1RM (RIR-adjusted)')}: ${fmtNum(first)} ${unit}`
+    : `${t('e1RM (RIR-adjusted)')}: ${fmtNum(first)} → ${fmtNum(last)} ${unit} (${series.length})`
+
+  if (series.length === 1) {
+    return (
+      <svg
+        data-target-sparkline="true"
+        data-points="1"
+        width={W}
+        height={H}
+        viewBox={`0 0 ${W} ${H}`}
+        role="img"
+        aria-label={label}
+        style={{ display: 'block', marginTop: 4 }}
+      >
+        <circle cx={W / 2} cy={H / 2} r="2.5" fill={tint} />
+      </svg>
+    )
+  }
+
+  const ymin = Math.min(...vals)
+  const ymax = Math.max(...vals)
+  const span = ymax - ymin
+  const coords = vals.map((v, i) => ({
+    x: PX + (i / (vals.length - 1)) * (W - PX * 2),
+    y: span > 0 ? PY + (1 - (v - ymin) / span) * (H - PY * 2) : H / 2,
+  }))
+  const poly = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ')
+  const end = coords[coords.length - 1]
+  return (
+    <svg
+      data-target-sparkline="true"
+      data-points={series.length}
+      width={W}
+      height={H}
+      viewBox={`0 0 ${W} ${H}`}
+      role="img"
+      aria-label={label}
+      style={{ display: 'block', marginTop: 4 }}
+    >
+      <polyline fill="none" stroke={tint} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" points={poly} />
+      <circle cx={end.x.toFixed(1)} cy={end.y.toFixed(1)} r="2.5" fill={tint} />
+    </svg>
+  )
 }
 
 function defaultBlockDraft(existingCount) {
@@ -458,6 +517,11 @@ export function BlocksSheet({ blockId = null, startNew = false, addTarget = fals
     if (!next) setCreating(true)
   }
 
+  const openInStats = exId => {
+    useStatsPick.getState().pick({ id: exId })
+    closeThenNav(close, '/stats?section=lifts')
+  }
+
   return (
     <div data-blocks-sheet="true" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
@@ -560,6 +624,7 @@ export function BlocksSheet({ blockId = null, startNew = false, addTarget = fals
                         {r.target.maxRpe != null && <> · RPE ≤ {fmtNum(r.target.maxRpe)}</>}
                         {r.targetE1rm != null && <> · {t('e1RM (RIR-adjusted)')}: {fmtNum(r.targetE1rm)} {r.unit}</>}
                       </div>
+                      <TargetSparkline series={r.e1rmSeries} tint={statusTint(r.status)} unit={r.unit} />
                       <div className="small dim">
                         {t('Baseline')}: {r.baseline.e1rm != null ? `${fmtNum(r.baseline.e1rm)} ${r.unit}` : '–'} ({baseSrc}{baseDate})
                       </div>
@@ -572,6 +637,16 @@ export function BlocksSheet({ blockId = null, startNew = false, addTarget = fals
                         </div>
                       )}
                     </div>
+                    <button
+                      type="button"
+                      className="iconbtn"
+                      data-open-stats={r.target.exId}
+                      aria-label={nameIn(name, t('Stats'))}
+                      title={t('Stats')}
+                      onClick={() => openInStats(r.target.exId)}
+                    >
+                      <Icon name="chartLine" />
+                    </button>
                     <button type="button" className="iconbtn" aria-label={t('Edit {0}', name)} onClick={() => setTargetForm({ mode: 'edit', target: r.target })}>
                       <Icon name="pencil" />
                     </button>

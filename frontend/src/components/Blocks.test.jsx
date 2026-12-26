@@ -2,10 +2,16 @@
 import React, { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRoot } from 'react-dom/client'
+import { MemoryRouter } from 'react-router-dom'
 import { DEF, useStore } from '../store/useStore.js'
 import { BLOCK_1_DEFAULTS, blocksOf, evalBlock } from '../lib/blocks.js'
 import { estimate1RM } from '../lib/onerm.ts'
 import { storedWeight } from '../lib/ex-unit.js'
+import { useStatsPick } from '../lib/stats-pick.ts'
+import { setNav } from '../lib/nav.js'
+import { EXIDX } from '../lib/exercises.ts'
+import { exerciseNameText } from '../lib/format.ts'
+import Stats from '../views/Stats.jsx'
 import BlocksCard from './BlocksCard.jsx'
 import { BlocksSheet, TargetEditor } from './BlocksSheet.jsx'
 
@@ -20,7 +26,19 @@ vi.mock('../sheets.jsx', () => ({
     pickerHandler = cb
     return { close: vi.fn() }
   }),
+  bwSheet: vi.fn(),
+  goalSheet: vi.fn(),
+  calendarSheet: vi.fn(),
+  dayOverrideSheet: vi.fn(),
+  workoutDetailSheet: vi.fn(),
+  exerciseHistorySheet: vi.fn(),
+  WorkoutRow: () => null,
+  bwDeltaColor: () => 'inherit',
+  weighInsSheet: vi.fn(),
 }))
+vi.mock('./LineChart.jsx', () => ({ default: () => null }))
+vi.mock('./Heatmap.jsx', () => ({ default: () => null }))
+vi.mock('./BodyMap.jsx', () => ({ default: () => null, BodyMapLegend: () => null }))
 
 const clone = v => JSON.parse(JSON.stringify(v))
 const BENCH = '0025'       // barbell (usesBar = true, default 20 kg / 45 lb)
@@ -51,6 +69,8 @@ beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   pickerHandler = null
   evalBlock.mockClear()
+  useStatsPick.getState().reset()
+  setNav(() => {})
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -59,6 +79,8 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  useStatsPick.getState().reset()
+  setNav(() => {})
 })
 
 describe('BlocksCard (Home)', () => {
@@ -514,5 +536,147 @@ describe('BlocksSheet & TargetEditor', () => {
     expect(nameInput).toBeTruthy()
     setInputValue(nameInput, 'Block 1 revised')
     expect(evalBlock).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders no sparkline for 0 qualifying sessions (even with pre-block history) and does not crash', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 120, targetReps: 5, maxRpe: 9 }],
+    }
+    useStore.setState({
+      S: {
+        ...clone(DEF),
+        workouts: [
+          mkWorkout('pre', '2026-12-20', BENCH, [{ w: 100, r: 5, rpe: 8, done: true }]),
+          mkWorkout('unrated', '2027-01-08', BENCH, [{ w: 105, r: 5, done: true }]),
+        ],
+        forkBlocks: [block],
+      },
+    })
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-20" close={vi.fn()} />))
+    expect(host.querySelector('[data-target-sparkline]')).toBeNull()
+  })
+
+  it('renders a single-dot sparkline for 1 qualifying session with finite coordinates', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 120, targetReps: 5, maxRpe: 9 }],
+    }
+    useStore.setState({
+      S: {
+        ...clone(DEF),
+        workouts: [mkWorkout('w1', '2027-01-06', BENCH, [{ w: 100, r: 5, rpe: 8.5, done: true }])],
+        forkBlocks: [block],
+      },
+    })
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-20" close={vi.fn()} />))
+    const svg = host.querySelector('[data-target-sparkline="true"][data-points="1"]')
+    expect(svg).toBeTruthy()
+    expect(svg.querySelector('polyline')).toBeNull()
+    const dot = svg.querySelector('circle')
+    expect(dot).toBeTruthy()
+    expect(Number.isFinite(Number(dot.getAttribute('cx')))).toBe(true)
+    expect(Number.isFinite(Number(dot.getAttribute('cy')))).toBe(true)
+    expect(svg.innerHTML).not.toContain('NaN')
+  })
+
+  it('renders a polyline sparkline for multi-session upward and flat trends without NaN', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 120, targetReps: 5, maxRpe: 9 }],
+    }
+    useStore.setState({
+      S: {
+        ...clone(DEF),
+        workouts: [
+          mkWorkout('w1', '2027-01-04', BENCH, [{ w: 95, r: 5, rpe: 8.5, done: true }]),
+          mkWorkout('w2', '2027-01-11', BENCH, [{ w: 97.5, r: 5, rpe: 9, done: true }]),
+          mkWorkout('w3', '2027-01-18', BENCH, [{ w: 100, r: 5, rpe: 8.5, done: true }]),
+          mkWorkout('w4', '2027-01-25', BENCH, [{ w: 102.5, r: 5, rpe: 9, done: true }]),
+        ],
+        forkBlocks: [block],
+      },
+    })
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-28" close={vi.fn()} />))
+    const svg = host.querySelector('[data-target-sparkline="true"][data-points="4"]')
+    expect(svg).toBeTruthy()
+    const line = svg.querySelector('polyline')
+    expect(line).toBeTruthy()
+    const pairs = line.getAttribute('points').trim().split(/\s+/)
+    expect(pairs).toHaveLength(4)
+    for (const pair of pairs) {
+      const [x, y] = pair.split(',').map(Number)
+      expect(Number.isFinite(x)).toBe(true)
+      expect(Number.isFinite(y)).toBe(true)
+    }
+    expect(svg.querySelector('circle')).toBeTruthy()
+    expect(svg.innerHTML).not.toContain('NaN')
+
+    // Flat trend (all equal e1RM) centers cleanly with finite coordinates
+    act(() => {
+      useStore.setState({
+        S: {
+          ...clone(DEF),
+          workouts: [
+            mkWorkout('f1', '2027-01-04', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+            mkWorkout('f2', '2027-01-11', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+            mkWorkout('f3', '2027-01-18', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+          ],
+          forkBlocks: [block],
+        },
+      })
+    })
+    const flatSvg = host.querySelector('[data-target-sparkline="true"][data-points="3"]')
+    expect(flatSvg).toBeTruthy()
+    expect(flatSvg.innerHTML).not.toContain('NaN')
+    const flatYs = flatSvg.querySelector('polyline').getAttribute('points').trim().split(/\s+/).map(p => Number(p.split(',')[1]))
+    expect(flatYs.every(y => y === flatYs[0] && Number.isFinite(y))).toBe(true)
+  })
+
+  it('jumps from a target row to Stats Exercise Progress for that exact exercise', () => {
+    const close = vi.fn()
+    const navSpy = vi.fn()
+    setNav(navSpy)
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: SUPER_BENCH, targetW: 90, targetReps: 6, maxRpe: 9 }],
+    }
+    useStore.setState({
+      S: {
+        ...clone(DEF),
+        workouts: [
+          // Heavier lift that Stats opens on by default
+          mkWorkout('wb', '2027-01-05', BENCH, [{ w: 140, r: 5, rpe: 9, done: true }]),
+          // Lighter lift targeted in the block
+          mkWorkout('ws', '2027-01-06', SUPER_BENCH, [{ w: 85, r: 6, rpe: 8.5, done: true }]),
+        ],
+        forkBlocks: [block],
+      },
+    })
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-20" close={close} />))
+    const btn = host.querySelector(`button[data-open-stats="${SUPER_BENCH}"]`)
+    expect(btn).toBeTruthy()
+    act(() => btn.click())
+
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(navSpy).toHaveBeenCalledWith('/stats?section=lifts')
+    expect(useStatsPick.getState().id).toBe(SUPER_BENCH)
+
+    act(() => root.render(
+      <MemoryRouter initialEntries={['/stats?section=lifts']}>
+        <Stats />
+      </MemoryRouter>
+    ))
+    const exCard = [...host.querySelectorAll('.card')].find(c => c.querySelector('h2')?.textContent === 'Exercise progress')
+    expect(exCard).toBeTruthy()
+    const pickedText = [...exCard.querySelectorAll('button')]
+      .find(b => b.querySelector('.lrow-t')?.textContent === 'Exercise')
+      ?.querySelector('.lrow-v')?.textContent
+    expect(pickedText).toContain(exerciseNameText(EXIDX[SUPER_BENCH]))
+    expect(pickedText).not.toContain(exerciseNameText(EXIDX[BENCH]))
   })
 })

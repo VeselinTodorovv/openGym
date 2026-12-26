@@ -600,6 +600,9 @@ export function evalTarget(S, rawBlock, rawTarget, today = todayISO()) {
     baseline,
     peak,
     bestBlockE1rm,
+    e1rmSeries: inBlock
+      .filter(o => o.e1rm != null)
+      .map(o => ({ d: o.d, t: o.t, e1rm: o.e1rm, isHit: o.isHit === true })),
     progress,
     hit,
     status,

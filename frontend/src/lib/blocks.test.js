@@ -807,6 +807,48 @@ describe('malformed S.forkBlocks tolerance, CRUD, workoutBlockHits, and backup r
     expect(evalTarget(S, mkBlock1([tNull]), tNull, '2027-01-20').excludedUnratedCount).toBe(0)
   })
 
+  it('exposes qualifying in-block e1rmSeries chronologically for 0, 1, and multiple sessions', () => {
+    const t = mkTarget({ targetW: 110, targetReps: 5, maxRpe: 9 })
+    const b = mkBlock1([t])
+
+    const s0 = mkState({
+      workouts: [
+        mkWorkout('pre', '2026-12-20', BENCH, [{ w: 90, r: 5, rpe: 8, done: true }]),
+        mkWorkout('unrated', '2027-01-06', BENCH, [{ w: 95, r: 5, done: true }]),
+      ],
+    })
+    expect(evalTarget(s0, b, t, '2027-01-20').e1rmSeries).toEqual([])
+
+    const s1 = mkState({
+      workouts: [
+        mkWorkout('w1', '2027-01-06', BENCH, [{ w: 95, r: 5, rpe: 8.5, done: true }]),
+      ],
+    })
+    const res1 = evalTarget(s1, b, t, '2027-01-20')
+    expect(res1.e1rmSeries).toEqual([
+      {
+        d: '2027-01-06',
+        t: Date.parse('2027-01-06T12:00:00Z'),
+        e1rm: estimate1RM(95, 5, 'weighted', 1.5),
+        isHit: false,
+      },
+    ])
+
+    const sMulti = mkState({
+      workouts: [
+        mkWorkout('w3', '2027-01-20', BENCH, [{ w: 110, r: 5, rpe: 9, done: true }]),
+        mkWorkout('w1', '2027-01-06', BENCH, [{ w: 95, r: 5, rpe: 8.5, done: true }]),
+        mkWorkout('w2', '2027-01-13', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+      ],
+    })
+    const resMulti = evalTarget(sMulti, b, t, '2027-01-25')
+    expect(resMulti.e1rmSeries).toEqual([
+      { d: '2027-01-06', t: Date.parse('2027-01-06T12:00:00Z'), e1rm: estimate1RM(95, 5, 'weighted', 1.5), isHit: false },
+      { d: '2027-01-13', t: Date.parse('2027-01-13T12:00:00Z'), e1rm: estimate1RM(100, 5, 'weighted', 1), isHit: false },
+      { d: '2027-01-20', t: Date.parse('2027-01-20T12:00:00Z'), e1rm: estimate1RM(110, 5, 'weighted', 1), isHit: true },
+    ])
+  })
+
   it('workoutBlockUnratedExclusions matches only in-block, non-excluded, matching-gym unrated top sets under maxRpe < 10', () => {
     const t9 = mkTarget({ id: 't9', exId: BENCH, maxRpe: 9 })
     const t10 = mkTarget({ id: 't10', exId: BENCH, maxRpe: 10 })
