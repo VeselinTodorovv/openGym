@@ -1,0 +1,518 @@
+// @vitest-environment happy-dom
+import React, { act } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createRoot } from 'react-dom/client'
+import { DEF, useStore } from '../store/useStore.js'
+import { BLOCK_1_DEFAULTS, blocksOf, evalBlock } from '../lib/blocks.js'
+import { estimate1RM } from '../lib/onerm.ts'
+import { storedWeight } from '../lib/ex-unit.js'
+import BlocksCard from './BlocksCard.jsx'
+import { BlocksSheet, TargetEditor } from './BlocksSheet.jsx'
+
+vi.mock('../lib/blocks.js', async importOriginal => {
+  const actual = await importOriginal()
+  return { ...actual, evalBlock: vi.fn(actual.evalBlock) }
+})
+
+let pickerHandler = null
+vi.mock('../sheets.jsx', () => ({
+  exercisePicker: vi.fn(cb => {
+    pickerHandler = cb
+    return { close: vi.fn() }
+  }),
+}))
+
+const clone = v => JSON.parse(JSON.stringify(v))
+const BENCH = '0025'       // barbell (usesBar = true, default 20 kg / 45 lb)
+const SUPER_BENCH = '1041' // leverage machine, pairs, base 0
+const TBAR = '1194'        // leverage machine, pairs, barWeights['1194'] = 34
+
+const mkWorkout = (id, d, exId, sets, extra = {}) => ({
+  id,
+  d,
+  start: Date.parse(`${d}T12:00:00Z`),
+  end: Date.parse(`${d}T13:00:00Z`),
+  entries: [{ id: exId, target: { mode: 'reps' }, sets, ...(extra.entry || {}) }],
+  ...(extra.workout || {}),
+})
+
+const setInputValue = (el, value) => {
+  const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+  act(() => {
+    setter.call(el, String(value))
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
+let host, root
+beforeEach(() => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  pickerHandler = null
+  evalBlock.mockClear()
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  useStore.setState({ S: { ...clone(DEF), workouts: [], bodyweight: [], forkBlocks: [] } })
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+})
+
+describe('BlocksCard (Home)', () => {
+  it('always renders a compact "Start a training block" prompt when no block is active or upcoming', () => {
+    const S = { ...clone(DEF), workouts: [], bodyweight: [] }
+    act(() => root.render(<BlocksCard S={S} today="2027-01-10" />))
+    const card = host.querySelector('[data-blocks-card="empty"]')
+    expect(card).toBeTruthy()
+    expect(card.textContent).toContain('Training blocks')
+    expect(card.textContent).toContain('Start a training block')
+  })
+
+  it('renders active block targets with "e1RM (RIR-adjusted)", baseline source + date, and data-only stall hint', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 130, targetReps: 5, maxRpe: 9 }],
+    }
+    const S = {
+      ...clone(DEF),
+      bodyweight: [
+        { d: '2027-01-04', w: 81.4, t: 1 },
+        { d: '2027-01-28', w: 80.2, t: 2 },
+      ],
+      workouts: [
+        mkWorkout('pre', '2026-12-20', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+        mkWorkout('w1', '2027-01-04', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+        mkWorkout('w2', '2027-01-11', BENCH, [{ w: 100.5, r: 5, rpe: 9, done: true }]),
+        mkWorkout('w3', '2027-01-18', BENCH, [{ w: 101, r: 5, rpe: 9, done: true }]),
+        mkWorkout('w4', '2027-01-28', BENCH, [{ w: 101, r: 5, rpe: 9, done: true }]),
+      ],
+      forkBlocks: [block],
+    }
+    act(() => root.render(<BlocksCard S={S} today="2027-01-28" />))
+    const card = host.querySelector('[data-blocks-card="active"]')
+    expect(card).toBeTruthy()
+    expect(card.textContent).toContain('Block 1')
+    expect(card.textContent).toContain('e1RM (RIR-adjusted)')
+    expect(card.textContent).toContain('pre-block · 2026-12-20')
+    expect(card.querySelector('[data-status="stalled"]').textContent).toBe('Stalled')
+    expect(card.querySelector('[data-stall-delta="true"]').textContent).toBe('+1.0% over 4 sessions')
+    const hint = card.querySelector('[data-stall-hint="true"]')
+    expect(hint.textContent).toContain('Avg top-set RPE')
+    expect(hint.textContent).toContain('81.4→80.2 kg')
+  })
+
+  it('shows negative stall delta next to Stalled and omits delta for non-stalled targets', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 130, targetReps: 5, maxRpe: 9 }],
+    }
+    const negS = {
+      ...clone(DEF),
+      workouts: [
+        mkWorkout('m1', '2027-01-04', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+        mkWorkout('m2', '2027-01-11', BENCH, [{ w: 98, r: 5, rpe: 9, done: true }]),
+        mkWorkout('m3', '2027-01-18', BENCH, [{ w: 98, r: 5, rpe: 9, done: true }]),
+        mkWorkout('m4', '2027-01-25', BENCH, [{ w: 98, r: 5, rpe: 9, done: true }]),
+        mkWorkout('m5', '2027-02-01', BENCH, [{ w: 98, r: 5, rpe: 9, done: true }]),
+      ],
+      forkBlocks: [block],
+    }
+    act(() => root.render(<BlocksCard S={negS} today="2027-02-01" />))
+    expect(host.querySelector('[data-status="stalled"]').textContent).toBe('Stalled')
+    expect(host.querySelector('[data-stall-delta="true"]').textContent).toBe('-1.9% over 4 sessions')
+
+    const nonStalledS = {
+      ...clone(DEF),
+      workouts: [mkWorkout('w1', '2027-01-04', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }])],
+      forkBlocks: [block],
+    }
+    act(() => root.render(<BlocksCard S={nonStalledS} today="2027-01-28" />))
+    expect(host.querySelector('[data-stall-delta]')).toBeNull()
+  })
+
+  it('renders one decimal and never rounds +1.96% up to +2% in BlocksCard and BlocksSheet', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 280, targetReps: 1, maxRpe: 10 }],
+    }
+    const S196 = {
+      ...clone(DEF),
+      workouts: [
+        mkWorkout('pre', '2026-12-29', BENCH, [{ w: 250, r: 1, rpe: 10, done: true }]),
+        mkWorkout('w1', '2027-01-04', BENCH, [{ w: 250, r: 1, rpe: 10, done: true }]),
+        mkWorkout('w2', '2027-01-11', BENCH, [{ w: 250, r: 1, rpe: 10, done: true }]),
+        mkWorkout('w3', '2027-01-18', BENCH, [{ w: 250, r: 1, rpe: 10, done: true }]),
+        mkWorkout('w4', '2027-01-25', BENCH, [{ w: 254.9, r: 1, rpe: 10, done: true }]),
+      ],
+      forkBlocks: [block],
+    }
+
+    act(() => root.render(<BlocksCard S={S196} today="2027-01-25" />))
+    expect(host.querySelector('[data-status="stalled"]').textContent).toBe('Stalled')
+    expect(host.querySelector('[data-stall-delta="true"]').textContent).toBe('+1.9% over 4 sessions')
+
+    useStore.setState({ S: S196 })
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-25" close={vi.fn()} />))
+    expect(host.querySelector('[data-status="stalled"]').textContent).toBe('Stalled')
+    expect(host.querySelector('[data-stall-delta="true"]').textContent).toBe('+1.9% over 4 sessions')
+
+    // Flat 0% also renders with one decimal
+    const S0 = {
+      ...S196,
+      workouts: S196.workouts.map(w => w.id === 'w4' ? mkWorkout('w4', '2027-01-25', BENCH, [{ w: 250, r: 1, rpe: 10, done: true }]) : w),
+    }
+    act(() => root.render(<BlocksCard S={S0} today="2027-01-25" />))
+    expect(host.querySelector('[data-stall-delta="true"]').textContent).toBe('+0.0% over 4 sessions')
+  })
+
+  it('memoizes evalBlock on unrelated state updates and recomputes on workout add and exUnit pin change', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 120, targetReps: 5, maxRpe: 9 }],
+    }
+    const S1 = {
+      ...clone(DEF),
+      workouts: [mkWorkout('w1', '2027-01-04', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }])],
+      forkBlocks: [block],
+    }
+
+    act(() => root.render(<BlocksCard S={S1} today="2027-01-28" />))
+    expect(evalBlock).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('120 kg')
+    expect(host.querySelector('[data-status]').getAttribute('data-status')).toBe('low_exposure')
+
+    const S2 = { ...S1, restSec: 120 }
+    act(() => root.render(<BlocksCard S={S2} today="2027-01-28" />))
+    expect(evalBlock).toHaveBeenCalledTimes(1)
+
+    const S3 = {
+      ...S2,
+      workouts: [...S2.workouts, mkWorkout('w2', '2027-01-11', BENCH, [{ w: 120, r: 5, rpe: 9, done: true }])],
+    }
+    act(() => root.render(<BlocksCard S={S3} today="2027-01-28" />))
+    expect(evalBlock).toHaveBeenCalledTimes(2)
+    expect(host.querySelector('[data-status="hit"]')).toBeTruthy()
+    expect(host.textContent).toContain('Hit: 120 kg × 5 @ RPE 9 · 2027-01-11')
+
+    const S4 = { ...S3, exUnit: { [BENCH]: { unit: 'lb', _ts: 1 } } }
+    act(() => root.render(<BlocksCard S={S4} today="2027-01-28" />))
+    expect(evalBlock).toHaveBeenCalledTimes(3)
+    expect(host.textContent).toContain('lb × 5')
+    expect(host.textContent).toMatch(/e1RM \(RIR-adjusted\): [\d.]+ lb/)
+  })
+})
+
+describe('BlocksSheet & TargetEditor', () => {
+  const activeBlock = { id: 'b1', ...BLOCK_1_DEFAULTS, targets: [] }
+
+  it('allows adding a target to a block that has already started', () => {
+    useStore.setState({
+      S: {
+        ...clone(DEF),
+        workouts: [mkWorkout('pre', '2026-12-20', BENCH, [{ w: 90, r: 5, rpe: 8.5, done: true }])],
+        forkBlocks: [clone(activeBlock)],
+      },
+    })
+    // Today 2027-01-20 is well past startDate 2027-01-04 (block already started).
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-20" close={vi.fn()} />))
+    const addBtn = host.querySelector('[data-add-target="true"]')
+    expect(addBtn).toBeTruthy()
+    act(() => addBtn.click())
+
+    // Pick lift, enter weight x reps @ 9.5 maxRpe, save
+    act(() => host.querySelector('[data-pick-lift="true"]').click())
+    expect(pickerHandler).toBeTypeOf('function')
+    act(() => pickerHandler({ id: BENCH }))
+
+    const totalInput = host.querySelector('input[aria-label="Total weight (kg)"]')
+    const repsInput = host.querySelector('input[aria-label="Target reps"]')
+    const rpeInput = host.querySelector('input[aria-label="Max RPE"]')
+    expect(rpeInput.getAttribute('step')).toBe('0.5')
+    expect(host.querySelector('[data-rpe-ceiling-help="true"]').textContent).toContain('counts sets at RPE ≤ this')
+
+    setInputValue(totalInput, '105')
+    setInputValue(repsInput, '5')
+    setInputValue(rpeInput, '9.5')
+
+    act(() => host.querySelector('[data-save-target="true"]').click())
+    const saved = blocksOf(useStore.getState().S)[0].targets
+    expect(saved).toHaveLength(1)
+    expect(saved[0]).toMatchObject({ exId: BENCH, targetW: 105, targetReps: 5, maxRpe: 9.5 })
+  })
+
+  it('shows last 3 Set-1 RPEs next to maxRpe and live "needs e1RM X · +Y% vs baseline"', () => {
+    const S = {
+      ...clone(DEF),
+      exShownName: { [SUPER_BENCH]: 'Panatta Super Bench Press' },
+      loadKind: { [SUPER_BENCH]: { kind: 'pairs', _ts: 1 } },
+      workouts: [
+        mkWorkout('w1', '2026-12-11', SUPER_BENCH, [{ w: 82.5, r: 7, rpe: 9, done: true }]),
+        mkWorkout('w2', '2026-12-15', SUPER_BENCH, [{ w: 85, r: 7, rpe: 8.5, done: true }]),
+        mkWorkout('w3', '2026-12-19', SUPER_BENCH, [{ w: 85, r: 6, rpe: 9.5, done: true }]),
+      ],
+    }
+    const onSave = vi.fn()
+    act(() => root.render(
+      <TargetEditor
+        S={S}
+        block={activeBlock}
+        initialTarget={{ id: 't1', exId: SUPER_BENCH, targetW: 90, targetReps: 7, maxRpe: 9 }}
+        today="2027-01-04"
+        onSave={onSave}
+        onCancel={vi.fn()}
+      />
+    ))
+
+    // Last 3 Set-1 RPEs (newest first)
+    expect(host.querySelector('[data-recent-rpes="true"]').textContent).toContain('9.5, 8.5, 9')
+    // Baseline source & date shown
+    expect(host.querySelector('[data-baseline-preview="true"]').textContent).toContain('pre-block · 2026-12-15')
+
+    // Live "needs e1RM ... · +Y% vs baseline" updates when per-side plate load is edited
+    const perSideInput = host.querySelector('input[aria-label="Per side (kg)"]')
+    expect(perSideInput.value).toBe('45') // 90 total / 2 per side (base 0)
+    expect(host.querySelector('[data-plate-line="true"]').textContent).toContain('25 + 20 per side')
+    expect(host.querySelector('[data-stored-total="true"]').textContent).toContain('Stored total: 90 kg')
+
+    const baseE1rm = estimate1RM(85, 7, 'weighted', 1.5)
+    const need90 = estimate1RM(90, 7, 'weighted', 1)
+    const liveBefore = host.querySelector('[data-live-e1rm-need="true"]').textContent
+    expect(liveBefore).toContain(`needs e1RM (RIR-adjusted) ${need90} kg`)
+    expect(liveBefore).toContain('vs baseline')
+
+    // Change per-side from 45 -> 50 => stored total becomes 100 kg
+    setInputValue(perSideInput, '50')
+    expect(host.querySelector('input[aria-label="Total weight (kg)"]').value).toBe('100')
+    expect(host.querySelector('[data-stored-total="true"]').textContent).toContain('Stored total: 100 kg')
+    const need100 = estimate1RM(100, 7, 'weighted', 1)
+    const pct100 = Math.round(((need100 - baseE1rm) / baseE1rm) * 1000) / 10
+    expect(host.querySelector('[data-live-e1rm-need="true"]').textContent).toContain(
+      `needs e1RM (RIR-adjusted) ${need100} kg · +${pct100}% vs baseline`
+    )
+  })
+
+  it('mirrors workout screen for 1194 (pairs, bar 34, total 25 < base) without negative values', () => {
+    const S = {
+      ...clone(DEF),
+      exShownName: { [TBAR]: 'Panatta T Bar Row' },
+      loadKind: { [TBAR]: { kind: 'pairs', _ts: 1 } },
+      barWeights: { [TBAR]: 34 },
+      workouts: [mkWorkout('w1', '2026-12-19', TBAR, [{ w: 25, r: 8, rpe: 8, done: true }])],
+    }
+    const onSave = vi.fn()
+    act(() => root.render(
+      <TargetEditor
+        S={S}
+        block={activeBlock}
+        initialTarget={{ id: 't1', exId: TBAR, targetW: 25, targetReps: 8, maxRpe: 9 }}
+        today="2027-01-04"
+        onSave={onSave}
+        onCancel={vi.fn()}
+      />
+    ))
+
+    expect(host.querySelector('input[aria-label="Total weight (kg)"]').value).toBe('25')
+    // Clamped to 0 — never negative
+    expect(host.querySelector('input[aria-label="Per side (kg)"]').value).toBe('0')
+    // Mirrors Workout.jsx plateText(rowLoad('pairs', 25, 34, inv), { bar: false }) => "Bar only"
+    expect(host.querySelector('[data-plate-line="true"]').textContent).toContain('Bar only')
+    expect(host.querySelector('[data-stored-total="true"]').textContent).toContain('Stored total: 25 kg')
+
+    // Editing total to 27.5 keeps per-side at 0 and saves 27.5 cleanly
+    setInputValue(host.querySelector('input[aria-label="Total weight (kg)"]'), '27.5')
+    expect(host.querySelector('input[aria-label="Per side (kg)"]').value).toBe('0')
+    act(() => host.querySelector('[data-save-target="true"]').click())
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ exId: TBAR, targetW: 27.5, targetReps: 8 }))
+  })
+
+  it('shows plates (not "Bar only") for migrated 1194 total load (set.w 84, bar 34 -> 25 per side)', () => {
+    const S = {
+      ...clone(DEF),
+      exShownName: { [TBAR]: 'Panatta T Bar Row' },
+      loadKind: { [TBAR]: { kind: 'pairs', _ts: 1 } },
+      barWeights: { [TBAR]: 34 },
+      workouts: [mkWorkout('w1', '2026-12-19', TBAR, [{ w: 84, r: 8, rpe: 8, done: true }])],
+    }
+    const onSave = vi.fn()
+    act(() => root.render(
+      <TargetEditor
+        S={S}
+        block={activeBlock}
+        initialTarget={{ id: 't1', exId: TBAR, targetW: 84, targetReps: 8, maxRpe: 9 }}
+        today="2027-01-04"
+        onSave={onSave}
+        onCancel={vi.fn()}
+      />
+    ))
+
+    expect(host.querySelector('input[aria-label="Total weight (kg)"]').value).toBe('84')
+    expect(host.querySelector('input[aria-label="Per side (kg)"]').value).toBe('25')
+    const plateLine = host.querySelector('[data-plate-line="true"]').textContent
+    expect(plateLine).toContain('25 per side')
+    expect(plateLine).not.toContain('Bar only')
+    expect(host.querySelector('[data-stored-total="true"]').textContent).toContain('Stored total: 84 kg')
+
+    // Adding 1.25 per side (25 -> 26.25) raises total load by 2.5 (84 -> 86.5)
+    setInputValue(host.querySelector('input[aria-label="Per side (kg)"]'), '26.25')
+    expect(host.querySelector('input[aria-label="Total weight (kg)"]').value).toBe('86.5')
+    expect(host.querySelector('[data-plate-line="true"]').textContent).toContain('25 + 1.25 per side')
+    act(() => host.querySelector('[data-save-target="true"]').click())
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ exId: TBAR, targetW: 86.5, targetReps: 8 }))
+  })
+
+  it('handles lb-pinned lift on a kg profile and weight x reps baseline override', () => {
+    const S = {
+      ...clone(DEF),
+      unit: 'kg',
+      exUnit: { [BENCH]: { unit: 'lb', _ts: 1 } },
+      workouts: [],
+    }
+    const onSave = vi.fn()
+    act(() => root.render(
+      <TargetEditor
+        S={S}
+        block={activeBlock}
+        initialTarget={{ id: 't1', exId: BENCH, targetW: storedWeight(S, BENCH, 225), targetReps: 5, maxRpe: 9 }}
+        today="2027-01-04"
+        onSave={onSave}
+        onCancel={vi.fn()}
+      />
+    ))
+
+    // Displays in pinned lb unit with 45 lb barbell -> 90 lb per side (45 + 45)
+    expect(host.querySelector('input[aria-label="Total weight (lb)"]').value).toBe('225')
+    expect(host.querySelector('input[aria-label="Per side (lb)"]').value).toBe('90')
+    expect(host.querySelector('[data-plate-line="true"]').textContent).toContain('45 + 45 per side on a 45 lb bar')
+    expect(host.querySelector('[data-stored-total="true"]').textContent).toContain('kg (225 lb)')
+
+    // Enter weight x reps baseline override in lb (205 lb x 5 @ RPE 8.5)
+    setInputValue(host.querySelector('input[aria-label="Baseline weight (lb)"]'), '205')
+    setInputValue(host.querySelector('input[aria-label="Baseline reps"]'), '5')
+    setInputValue(host.querySelector('input[aria-label="Baseline RPE"]'), '8.5')
+
+    const expectedOvE1rm = estimate1RM(205, 5, 'weighted', 1.5)
+    expect(host.querySelector('[data-override-e1rm="true"]').textContent).toContain(`${expectedOvE1rm} lb`)
+    expect(host.querySelector('[data-baseline-preview="true"]').textContent).toContain('override')
+
+    act(() => host.querySelector('[data-save-target="true"]').click())
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      exId: BENCH,
+      targetW: storedWeight(S, BENCH, 225),
+      targetReps: 5,
+      maxRpe: 9,
+      baselineOverride: { w: storedWeight(S, BENCH, 205), r: 5, rpe: 8.5 },
+    }))
+  })
+
+  it('shows per-target excluded unrated session count in BlocksSheet and live in TargetEditor', () => {
+    const blockPlural = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 100, targetReps: 5, maxRpe: 9 }],
+    }
+    useStore.setState({
+      S: {
+        ...clone(DEF),
+        workouts: [
+          mkWorkout('pre-u', '2026-12-20', BENCH, [{ w: 90, r: 5, done: true }]), // pre-block, ignored
+          mkWorkout('r1', '2027-01-06', BENCH, [{ w: 95, r: 5, rpe: 8.5, done: true }]), // rated
+          mkWorkout('u1', '2027-01-10', BENCH, [{ w: 95, r: 5, done: true }]), // unrated #1
+          mkWorkout('u2', '2027-01-17', BENCH, [{ w: 97.5, r: 5, done: true }]), // unrated #2
+        ],
+        forkBlocks: [blockPlural],
+      },
+    })
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-20" close={vi.fn()} />))
+    const rowBadge = host.querySelector('[data-excluded-unrated="2"]')
+    expect(rowBadge).toBeTruthy()
+    expect(rowBadge.textContent).toBe('2 in-block sessions excluded (unrated top sets)')
+
+    // Open target editor and confirm changing maxRpe 9 -> 10 clears the notice live
+    const editBtn = [...host.querySelectorAll('button[aria-label^="Edit "]')].find(b => b.getAttribute('aria-label') !== 'Edit block')
+    expect(editBtn).toBeTruthy()
+    act(() => editBtn.click())
+    expect(host.querySelector('[data-excluded-unrated="2"]').textContent).toBe('2 in-block sessions excluded (unrated top sets)')
+
+    setInputValue(host.querySelector('input[aria-label="Max RPE"]'), '10')
+    expect(host.querySelector('[data-excluded-unrated]')).toBeNull()
+
+    // Singular phrasing with 1 excluded session (close target editor back to target list)
+    act(() => {
+      const cancelBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Cancel')
+      cancelBtn.click()
+      useStore.setState({
+        S: {
+          ...clone(DEF),
+          workouts: [mkWorkout('u1', '2027-01-10', BENCH, [{ w: 95, r: 5, done: true }])],
+          forkBlocks: [blockPlural],
+        },
+      })
+    })
+    const singleBadge = host.querySelector('[data-excluded-unrated="1"]')
+    expect(singleBadge).toBeTruthy()
+    expect(singleBadge.textContent).toBe('1 in-block session excluded (unrated top set)')
+  })
+
+  it('shows stall delta next to Stalled and data-only stall hint in BlocksSheet', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 130, targetReps: 5, maxRpe: 9 }],
+    }
+    useStore.setState({
+      S: {
+        ...clone(DEF),
+        bodyweight: [
+          { d: '2027-01-04', w: 81.4, t: 1 },
+          { d: '2027-01-28', w: 80.2, t: 2 },
+        ],
+        workouts: [
+          mkWorkout('pre', '2026-12-20', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+          mkWorkout('w1', '2027-01-04', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+          mkWorkout('w2', '2027-01-11', BENCH, [{ w: 100.5, r: 5, rpe: 9, done: true }]),
+          mkWorkout('w3', '2027-01-18', BENCH, [{ w: 101.1, r: 5, rpe: 9, done: true }]),
+          mkWorkout('w4', '2027-01-28', BENCH, [{ w: 101.1, r: 5, rpe: 9, done: true }]),
+        ],
+        forkBlocks: [block],
+      },
+    })
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-28" close={vi.fn()} />))
+    expect(host.querySelector('[data-status="stalled"]').textContent).toBe('Stalled')
+    expect(host.querySelector('[data-stall-delta="true"]').textContent).toBe('+1.1% over 4 sessions')
+    const hint = host.querySelector('[data-stall-hint="true"]')
+    expect(hint.textContent).toContain('Avg top-set RPE')
+    expect(hint.textContent).toContain('81.4→80.2 kg')
+  })
+
+  it('memoizes evalBlock across UI draft edits', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 120, targetReps: 5, maxRpe: 9 }],
+    }
+    useStore.setState({
+      S: {
+        ...clone(DEF),
+        workouts: [mkWorkout('w1', '2027-01-04', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }])],
+        forkBlocks: [block],
+      },
+    })
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-28" close={vi.fn()} />))
+    expect(evalBlock).toHaveBeenCalledTimes(1)
+
+    const editBlockBtn = host.querySelector('button[aria-label="Edit block"]')
+    expect(editBlockBtn).toBeTruthy()
+    act(() => editBlockBtn.click())
+    const nameInput = host.querySelector('input[aria-label="Block name"]')
+    expect(nameInput).toBeTruthy()
+    setInputValue(nameInput, 'Block 1 revised')
+    expect(evalBlock).toHaveBeenCalledTimes(1)
+  })
+})

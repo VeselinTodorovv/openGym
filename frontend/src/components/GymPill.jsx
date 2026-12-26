@@ -49,8 +49,8 @@ export function askSwitchActiveGym(g, currentGym = activeGym(useStore.getState()
       useStore.getState().update(s => {
         const liveBefore = s.active && !s.active.editingWorkoutId && !s.active.backfill
         const fromGymId = liveBefore ? (s.active.gym?.id ?? activeGym(s)?.id) : null
-        const nextGym = gymsOf(s).find(p => p.id === g.id) || g
         if (switchGym(s, g.id)) {
+          const nextGym = activeGym(s) || gymsOf(s).find(p => p.id === g.id) || g
           if (s.active && !s.active.editingWorkoutId && !s.active.backfill) {
             s.active = reResolveWorkoutForGym(s.active, s, nextGym, { lockedIndices: locked, prevGymId: fromGymId }).active
           }
