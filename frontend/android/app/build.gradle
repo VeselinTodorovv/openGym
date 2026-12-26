@@ -116,6 +116,34 @@ android {
     if (project.hasProperty('playWithoutBackgroundLocation')) {
         sourceSets.play.manifest.srcFile 'src/playNoBackgroundLocation/AndroidManifest.xml'
     }
+    // Fork-only optional release signing (gitignored frontend/android/keystore.properties).
+    // Loaded only when the file exists so CI, upstream merges, and unsigned builds stay unaffected.
+    def keystorePropsFile = rootProject.file('keystore.properties')
+    if (keystorePropsFile.exists()) {
+        def keystoreProps = new Properties()
+        keystorePropsFile.withInputStream { keystoreProps.load(it) }
+        def missingKeys = ['storeFile', 'storePassword', 'keyAlias'].findAll { !keystoreProps.getProperty(it)?.trim() }
+        if (missingKeys) {
+            throw new GradleException("keystore.properties missing required keys: ${missingKeys.join(', ')}")
+        }
+        def ksFile = rootProject.file(keystoreProps.getProperty('storeFile').trim())
+        if (!ksFile.exists()) {
+            throw new GradleException("Keystore file not found: ${ksFile}")
+        }
+        signingConfigs {
+            release {
+                storeFile ksFile
+                storePassword keystoreProps.getProperty('storePassword')
+                keyAlias keystoreProps.getProperty('keyAlias').trim()
+                keyPassword keystoreProps.getProperty('keyPassword') ?: keystoreProps.getProperty('storePassword')
+            }
+        }
+        buildTypes {
+            release {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
 }
 
 repositories {
