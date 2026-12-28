@@ -4,7 +4,7 @@ import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
 import { activeGym, gymLabel, gymsOf, reRoundOpenSets, switchGym } from '../lib/gym-inventory.ts'
-import { gymSwapsOf, reResolveWorkoutForGym } from '../lib/gym-swaps.js'
+import { gymSwapCount, reResolveWorkoutForGym } from '../lib/gym-swaps.js'
 import { confirmSheet, menuSheet } from '../sheets.jsx'
 import { displayName, openGymSwapsSheet } from './GymSwapsSheet.jsx'
 import Icon from './Icon.jsx'
@@ -71,7 +71,7 @@ export default function GymPill() {
 
   const gym = activeGym(S)
   const label = gym ? gymLabel(gym) : t('Pick a gym')
-  const swapCount = gym ? Object.keys(gymSwapsOf(gym)).length : 0
+  const swapCount = gym ? gymSwapCount(gym, S.routines) : 0
 
   const selectGym = g => {
     if (!g || g.id === gym?.id) return

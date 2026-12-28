@@ -9,6 +9,8 @@ import { exerciseNameText } from '../lib/format.ts'
 import { applySavedGymSwaps, swapCollisionReason, withGymSwap } from '../lib/gym-swaps.js'
 import { Button, Segmented } from './ui.jsx'
 
+const keyOf = c => `${c.routineId || ''}|${c.fromId}`
+
 export function displayName(S, id) {
   const ex = EXIDX[id] || (Array.isArray(S?.customEx) ? S.customEx.find(x => x && x.id === id) : null)
   return ex ? exerciseNameText(ex) : id
@@ -33,30 +35,84 @@ export function formatSwapCollision(S, blocked, toId) {
 export default function SaveGymSwapsSheet({ candidates = [], workoutId, onContinue, close }) {
   const S = useStore(s => s.S)
   const toast = useUI(s => s.toast)
-  const [picked, setPicked] = useState(() => Object.fromEntries(candidates.map(c => [c.fromId, false])))
+  const [picked, setPicked] = useState(() => Object.fromEntries(candidates.map(c => [keyOf(c), false])))
+  const [scopes, setScopes] = useState(() => Object.fromEntries(candidates.map(c => [keyOf(c), c.routineId || null])))
   const gymName = candidates[0]?.gymName || ''
 
+  const buildDraftProfiles = (baseProfiles, nextPicked, nextScopes, excludeKey = null) => {
+    let equipProfiles = baseProfiles
+    for (const other of candidates) {
+      const ok = keyOf(other)
+      if (ok === excludeKey || !nextPicked[ok]) continue
+      equipProfiles = withGymSwap({ equipProfiles }, other.gymId, other.fromId, other.toId, {
+        routineId: nextScopes[ok] || null,
+      })
+    }
+    return equipProfiles
+  }
+
   const setChoice = (c, yes) => {
-    if (!yes) {
-      setPicked(p => ({ ...p, [c.fromId]: false }))
+    const k = keyOf(c)
+    if (yes) {
+      const equipProfiles = buildDraftProfiles(S.equipProfiles, picked, scopes, k)
+      const blocked = swapCollisionReason({ ...S, equipProfiles }, c.gymId, c.fromId, c.toId, {
+        routineId: scopes[k] || null,
+      })
+      if (blocked) {
+        toast(formatSwapCollision(S, blocked, c.toId))
+        return
+      }
+      setPicked(p => ({ ...p, [k]: true }))
       return
     }
-    let equipProfiles = S.equipProfiles
-    for (const other of candidates) {
-      if (other.fromId !== c.fromId && picked[other.fromId]) {
-        equipProfiles = withGymSwap({ equipProfiles }, other.gymId, other.fromId, other.toId)
+
+    const nextPicked = { ...picked, [k]: false }
+    let firstBlocked = null
+    let pruned = true
+    while (pruned) {
+      pruned = false
+      for (const other of candidates) {
+        const ok = keyOf(other)
+        if (!nextPicked[ok]) continue
+        const equipProfiles = buildDraftProfiles(S.equipProfiles, nextPicked, scopes, ok)
+        const blocked = swapCollisionReason({ ...S, equipProfiles }, other.gymId, other.fromId, other.toId, {
+          routineId: scopes[ok] || null,
+        })
+        if (blocked) {
+          nextPicked[ok] = false
+          if (!firstBlocked) firstBlocked = formatSwapCollision(S, blocked, other.toId)
+          pruned = true
+        }
       }
     }
-    const blocked = swapCollisionReason({ ...S, equipProfiles }, c.gymId, c.fromId, c.toId)
-    if (blocked) {
-      toast(formatSwapCollision(S, blocked, c.toId))
-      return
+    if (firstBlocked) toast(firstBlocked)
+    setPicked(nextPicked)
+  }
+
+  const setScopeChoice = (c, nextVal) => {
+    const k = keyOf(c)
+    const nextScopes = { ...scopes, [k]: nextVal || null }
+    if (picked[k]) {
+      for (const other of candidates) {
+        const ok = keyOf(other)
+        if (!picked[ok]) continue
+        const equipProfiles = buildDraftProfiles(S.equipProfiles, picked, nextScopes, ok)
+        const blocked = swapCollisionReason({ ...S, equipProfiles }, other.gymId, other.fromId, other.toId, {
+          routineId: nextScopes[ok] || null,
+        })
+        if (blocked) {
+          toast(formatSwapCollision(S, blocked, other.toId))
+          return
+        }
+      }
     }
-    setPicked(p => ({ ...p, [c.fromId]: true }))
+    setScopes(nextScopes)
   }
 
   const done = () => {
-    const accepted = candidates.filter(c => picked[c.fromId])
+    const accepted = candidates
+      .filter(c => picked[keyOf(c)])
+      .map(c => ({ ...c, routineId: scopes[keyOf(c)] || null }))
     if (accepted.length) {
       useStore.getState().update(s => { applySavedGymSwaps(s, workoutId, accepted) })
       useStore.getState().autoBackupNow()
@@ -72,20 +128,36 @@ export default function SaveGymSwapsSheet({ candidates = [], workoutId, onContin
     </div>
     <div className="list" style={{ marginBottom: 16 }}>
       {candidates.map(c => {
+        const k = keyOf(c)
         const fromName = displayName(S, c.fromId)
         const toName = displayName(S, c.toId)
-        return <div key={c.fromId} className="lrow" style={{ gap: 10 }}>
-          <div className="grow" style={{ minWidth: 0 }}>
-            <div className="tt">{fromName}</div>
-            <div className="ss">→ {toName}</div>
-            {c.previousToId && <div className="ss">{t('Replaces {0}', displayName(S, c.previousToId))}</div>}
+        const showScopeToggle = !!(c.routineId && !c.scopeOnly && picked[k])
+        return <div key={k}>
+          <div className="lrow" style={{ gap: 10 }}>
+            <div className="grow" style={{ minWidth: 0 }}>
+              <div className="tt">{fromName}</div>
+              <div className="ss">→ {toName}</div>
+              {c.scopeOnly && <div className="ss">{t('{0} only', c.routineName)}</div>}
+              {c.previousToId && <div className="ss">{t('Replaces {0}', displayName(S, c.previousToId))}</div>}
+            </div>
+            <Segmented
+              value={!!picked[k]}
+              onChange={v => setChoice(c, v)}
+              of={`${fromName} → ${toName}`}
+              options={[{ value: false, label: t('No') }, { value: true, label: t('Yes') }]}
+            />
           </div>
-          <Segmented
-            value={!!picked[c.fromId]}
-            onChange={v => setChoice(c, v)}
-            of={`${fromName} → ${toName}`}
-            options={[{ value: false, label: t('No') }, { value: true, label: t('Yes') }]}
-          />
+          {showScopeToggle && <div style={{ padding: '0 14px 10px' }}>
+            <Segmented
+              value={scopes[k] || ''}
+              onChange={v => setScopeChoice(c, v)}
+              of={`${fromName} → ${toName}`}
+              options={[
+                { value: c.routineId, label: t('{0} only', c.routineName) },
+                { value: '', label: t('All routines') },
+              ]}
+            />
+          </div>}
         </div>
       })}
     </div>
