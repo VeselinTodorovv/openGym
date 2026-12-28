@@ -326,11 +326,26 @@ jobs:
             || { echo "::error::Expected exactly 1 APK signer"; exit 1; }
           grep -qE '^Verified using v2 scheme \(APK Signature Scheme v2\):[[:space:]]*true$' <<<"$APKSIGNER_OUT" \
             || { echo "::error::APK is not verified with APK Signature Scheme v2"; exit 1; }
-          SIGNER_SHA256=$(printf '%s\n' "$APKSIGNER_OUT" | sed -n 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
-          if [ "$SIGNER_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
-            echo "::error::APK signer SHA-256 ($SIGNER_SHA256) does not match pinned v1.4.7.2 fingerprint ($EXPECTED_CERT_SHA256)"
-            exit 1
-          fi
+          SIGNER_SHA256=$(printf '%s\n' "$APKSIGNER_OUT" | EXPECTED="$EXPECTED_CERT_SHA256" node -e '
+            const out = require("fs").readFileSync(0, "utf8")
+            const re = /^(?:Signer #\d+|V\d+(?:\.\d+)? Signer(?:\s+#\d+)?:)\s+certificate SHA-256 digest:\s*([0-9a-fA-F]{64})\s*$/gm
+            const digests = [...new Set([...out.matchAll(re)].map(m => m[1].toLowerCase()))]
+            if (digests.length === 0) {
+              console.error("::error::Could not extract any APK signer certificate SHA-256 digest from apksigner output")
+              process.exit(1)
+            }
+            if (digests.length > 1) {
+              console.error(`::error::Expected 1 distinct APK signer certificate SHA-256 digest, got ${digests.length}: ${digests.join(", ")}`)
+              process.exit(1)
+            }
+            const expected = (process.env.EXPECTED || "").toLowerCase()
+            if (digests[0] !== expected) {
+              console.error(`::error::APK signer SHA-256 (${digests[0]}) does not match pinned v1.4.7.2 fingerprint (${expected})`)
+              process.exit(1)
+            }
+            process.stdout.write(digests[0])
+          ')
+          [ -n "$SIGNER_SHA256" ] || { echo "::error::APK signer SHA-256 extraction returned empty"; exit 1; }
 
           VER=$(node -p "JSON.parse(require('fs').readFileSync('frontend/package.json', 'utf8')).version")
           GRADLE_CODE=$(node -p "const s=require('fs').readFileSync('frontend/android/app/build.gradle','utf8'); (s.match(/versionCode\s+(\d+)/)||[])[1]||''")
