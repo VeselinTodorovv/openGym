@@ -129,7 +129,7 @@ import { joinSessionNoProg } from './lib/session-noprog.js'
 import { buildCombinedEntries, deriveSessionName } from './lib/session-merge.js'
 import { dayPicks, setDayPick } from './lib/day-pick.ts'
 import { leadEntries } from './lib/leftovers.js'
-import { gymFor, gymSwapsOf, manualSwapCandidates } from './lib/gym-swaps.js'
+import { effectiveSwapsOf, gymFor, manualSwapCandidates } from './lib/gym-swaps.js'
 import SaveGymSwapsSheet from './components/SaveGymSwapsSheet.jsx'
 import BlockTargetsHitRow from './components/BlockTargetsHitRow.jsx'
 import { workoutsOn, backfillStart, backfillEnd, completeBackfill, historyAsOf, sessionHistory } from './lib/backfill.js'
@@ -2335,7 +2335,7 @@ function commitActiveSwap(index, ex, cfg) {
   // Same rows the add flow builds (buildSessionEntry).
   const built = buildSessionEntry(st, ex.id, cfg, slotRoutine, current)
   const origFrom = current.rid ? (current.manualSwapFrom || current.gymSwapFrom || current.id) : null
-  const savedGymSwap = origFrom && gymSwapsOf(gymFor(st, st.active?.gym?.id))[origFrom] === ex.id ? origFrom : null
+  const savedGymSwap = origFrom && effectiveSwapsOf(gymFor(st, st.active?.gym?.id), current.rid)[origFrom] === ex.id ? origFrom : null
   const manualFrom = origFrom && !savedGymSwap && ex.id !== origFrom ? origFrom : null
   const replacement = {
     id: ex.id,
@@ -5409,15 +5409,15 @@ function doFinishWorkout({ end: endAt, auto, kcal } = {}) {
     // What differs from the routines it was started from (#1705), read against the routines as
     // finishing left them. When SaveGymSwapsSheet was shown (2+ gyms), suppress its manual swaps
     // regardless of Yes/No (omitting logged-swap inserts whose routine slot is already held).
-    const offeredSwaps = new Set(swapCandidates.map(c => `${c.fromId}|${c.toId}`))
-    const offerActive = offeredSwaps.size && Array.isArray(A?.entries)
+    const isOfferedSwap = e => swapCandidates.some(c => c.fromId === e.manualSwapFrom && c.toId === e.id && (!c.routineId || c.routineId === e.rid))
+    const offerActive = swapCandidates.length && Array.isArray(A?.entries)
       ? {
         ...A,
         entries: A.entries.flatMap(e => {
-          if (!e || typeof e.manualSwapFrom !== 'string' || !offeredSwaps.has(`${e.manualSwapFrom}|${e.id}`)) return [e]
+          if (!e || typeof e.manualSwapFrom !== 'string' || !isOfferedSwap(e)) return [e]
           const from = e.manualSwapFrom
           const rSlots = (liveS.routines.find(r => r?.id === e.rid)?.ex || []).filter(s => s?.id === from).length
-          const held = A.entries.filter(x => x && x !== e && x.rid === e.rid && !x.addedInSession && (x.gymSwapFrom === from || (!x.manualSwapFrom && x.id === from))).length
+          const held = A.entries.filter(x => x && x !== e && x.rid === e.rid && !x.addedInSession && (x.gymSwapFrom === from || (!x.gymSwapFrom && !x.manualSwapFrom && x.id === from))).length
           if (held >= rSlots) return []
           const { manualSwapFrom: _, ...rest } = e
           return [{ ...rest, gymSwapFrom: from }]

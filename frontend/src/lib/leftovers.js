@@ -36,7 +36,7 @@ export function leftoversOf(S, today) {
   if (!rids.length || !(Array.isArray(w.entries) && w.entries.length)) return null
   // An exercise swapped for another in its slot counts as done (swapFrom or gymSwapFrom); one
   // removed, or whose replacement was never touched, leaves no trace in the entries and is still left over.
-  const done = new Set((w.entries || []).flatMap(e => [e?.id, e?.gymSwapFrom, ...(Array.isArray(e?.swapFrom) ? e.swapFrom : [])]).filter(id => id != null).map(id => canonicalExId(String(id))))
+  const done = new Set((w.entries || []).flatMap(e => [...(e?.gymSwapFrom != null ? [e.gymSwapFrom] : [e?.id]), ...(Array.isArray(e?.swapFrom) ? e.swapFrom : [])]).filter(id => id != null).map(id => canonicalExId(String(id))))
   const routines = [], ex = []
   for (const rid of rids) {
     const r = (S.routines || []).find(x => x && x.id === rid)
@@ -65,6 +65,6 @@ export function leadEntries(S, lead) {
   const want = new Set(lead.ex.map(x => `${x.rid}|${x.id}`))
   const rids = [...new Set(lead.ex.map(x => x.rid))]
   return buildCombinedEntries(S, rids).entries.filter(
-    e => want.has(`${e.rid}|${e.id}`) || (e.gymSwapFrom != null && want.has(`${e.rid}|${e.gymSwapFrom}`))
+    e => want.has(`${e.rid}|${e.gymSwapFrom ?? e.id}`)
   )
 }

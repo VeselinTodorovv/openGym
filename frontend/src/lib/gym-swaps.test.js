@@ -1,10 +1,25 @@
 import { describe, it, expect } from 'vitest'
-import { gymSwapsOf, withGymSwap, withoutGymSwap, swapCollisionReason, resolveGymSlot, resolveRoutineSlots, reResolveWorkoutForGym, manualSwapCandidates, applySavedGymSwaps } from './gym-swaps.js'
+import {
+  gymSwapsOf,
+  gymRoutineSwapsOf,
+  effectiveSwapsOf,
+  gymSwapCount,
+  withGymSwap,
+  withoutGymSwap,
+  swapCollisionReason,
+  resolveGymSlot,
+  resolveRoutineSlots,
+  reResolveWorkoutForGym,
+  manualSwapCandidates,
+  applySavedGymSwaps,
+} from './gym-swaps.js'
 import { buildSessionEntries } from './session-start.js'
 import { buildCombinedEntries } from './session-merge.js'
 import { buildCompletedWorkout } from './finish-workout.ts'
 import { finishCompare } from './finish-compare.js'
-import { leftoversOf } from './leftovers.js'
+import { leftoversOf, leadEntries } from './leftovers.js'
+import { previewNextRptSession } from './rpt-preview.js'
+import { routineSlotIndex, routineChangesFromEntry } from './routines.ts'
 import { withExGym, gymSplitView } from './gym-split.js'
 import { dropBrokenRows } from './backup-sane.js'
 import { convertStateUnit } from './units.js'
@@ -916,5 +931,536 @@ describe('manualSwapCandidates & applySavedGymSwaps', () => {
     expect(resCardio.swappedFrom).toBe(ROW_CARDIO)
     expect('incline' in resCardio.cfg).toBe(false)
     expect('level' in resCardio.cfg).toBe(false)
+  })
+})
+
+describe('routineSwaps: overrides, null suppression, prototype safety, sync & count', () => {
+  it('merges global swaps with routine overrides and null suppressions cleanly', () => {
+    const r1 = { id: 'r1', name: 'UPPER', ex: [{ id: HACK, sets: 3, reps: 8 }, { id: BB_CURL, sets: 3, reps: 10 }] }
+    const r2 = { id: 'r2', name: 'LOWER', ex: [{ id: HACK, sets: 3, reps: 8 }, { id: BB_CURL, sets: 3, reps: 10 }] }
+    const st0 = baseState({
+      routines: [r1, r2],
+      equipProfiles: [
+        { id: 'g1', name: 'Main' },
+        { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT, [BB_CURL]: EZ_CURL } },
+      ],
+      activeEquipId: 'g2',
+    })
+
+    // Override HACK -> ONE_LEG_EXT on r1, suppress BB_CURL on r1
+    const p1 = withGymSwap(st0, 'g2', HACK, ONE_LEG_EXT, { routineId: 'r1' })
+    const p2 = withGymSwap({ ...st0, equipProfiles: p1 }, 'g2', BB_CURL, null, { routineId: 'r1' })
+    const g2 = p2[1]
+
+    expect(gymRoutineSwapsOf(g2)).toEqual({ r1: { [HACK]: ONE_LEG_EXT, [BB_CURL]: null } })
+    expect(effectiveSwapsOf(g2, 'r1')).toEqual({ [HACK]: ONE_LEG_EXT })
+    expect(effectiveSwapsOf(g2, 'r2')).toEqual({ [HACK]: LEG_EXT, [BB_CURL]: EZ_CURL })
+    expect(effectiveSwapsOf(g2)).toEqual({ [HACK]: LEG_EXT, [BB_CURL]: EZ_CURL })
+    expect(st0.equipProfiles[1].routineSwaps).toBeUndefined()
+
+    // Deleting global BB_CURL prunes dangling null suppression on r1 while keeping r1's HACK override
+    const p3 = withoutGymSwap({ ...st0, equipProfiles: p2 }, 'g2', BB_CURL)
+    expect(p3[1].swaps).toEqual({ [HACK]: LEG_EXT })
+    expect(p3[1].routineSwaps).toEqual({ r1: { [HACK]: ONE_LEG_EXT } })
+
+    // Deleting global HACK leaves r1's string override intact; deleting r1 override cleans up routineSwaps
+    const p4 = withoutGymSwap({ ...st0, equipProfiles: p3 }, 'g2', HACK)
+    expect('swaps' in p4[1]).toBe(false)
+    expect(p4[1].routineSwaps).toEqual({ r1: { [HACK]: ONE_LEG_EXT } })
+    const p5 = withoutGymSwap({ ...st0, equipProfiles: p4 }, 'g2', HACK, { routineId: 'r1' })
+    expect('routineSwaps' in p5[1]).toBe(false)
+
+    // Deleting the sole global swap with a dangling null removes routineSwaps entirely
+    const p6 = withGymSwap({ ...st0, equipProfiles: [{ id: 'g2', name: 'Gym B', swaps: { [BB_CURL]: EZ_CURL } }] }, 'g2', BB_CURL, null, { routineId: 'r1' })
+    const p7 = withoutGymSwap({ ...st0, equipProfiles: p6 }, 'g2', BB_CURL)
+    expect('swaps' in p7[0]).toBe(false)
+    expect('routineSwaps' in p7[0]).toBe(false)
+  })
+
+  it('guards against malformed objects, self-entries, prototype keys, and deleted routine IDs in count', () => {
+    const malformed = {
+      id: 'g2',
+      name: 'Gym B',
+      swaps: { [HACK]: LEG_EXT, [BB_CURL]: BB_CURL, '': LEG_EXT, toString: LEG_EXT, __proto__: { polluted: true } },
+      routineSwaps: {
+        bad: 'not-a-map',
+        empty: { [HACK]: HACK, '': null },
+        toString: { [HACK]: EZ_CURL },
+        r1: { [HACK]: ONE_LEG_EXT, [BB_CURL]: null, constructor: EZ_CURL },
+        deletedRid: { [HACK]: EZ_CURL },
+      },
+    }
+    const cleanR = gymRoutineSwapsOf(malformed)
+    expect(cleanR.bad).toBeUndefined()
+    expect(cleanR.empty).toBeUndefined()
+    expect(cleanR.r1).toEqual({ [HACK]: ONE_LEG_EXT, [BB_CURL]: null, constructor: EZ_CURL })
+    expect(cleanR.deletedRid).toEqual({ [HACK]: EZ_CURL })
+    expect(({}).polluted).toBeUndefined()
+
+    // effectiveSwapsOf handles prototype routineId safely without crashing
+    expect(effectiveSwapsOf(malformed, 'valueOf')).toEqual(gymSwapsOf(malformed))
+
+    // gymSwapCount excludes deleted routines when routines list is provided
+    const r1 = { id: 'r1', name: 'UPPER', ex: [] }
+    expect(gymSwapCount(malformed, [r1])).toBe(Object.keys(gymSwapsOf(malformed)).length + 3)
+    expect(gymSwapCount(malformed)).toBe(Object.keys(gymSwapsOf(malformed)).length + 5)
+  })
+
+  it('preserves routineSwaps including null suppressions across JSON backup/restore and sync-merge', () => {
+    const g1 = { id: 'g1', name: 'Main', _ts: 100 }
+    const g2Before = { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT, [BB_CURL]: EZ_CURL }, _ts: 100 }
+    const g2After = {
+      ...g2Before,
+      routineSwaps: { r1: { [HACK]: ONE_LEG_EXT, [BB_CURL]: null } },
+      _ts: 200,
+    }
+    const before = baseState({ equipProfiles: [g1, g2Before], activeEquipId: 'g2', _ts: 100 })
+    const after = baseState({ equipProfiles: [g1, g2After], activeEquipId: 'g2', _ts: 200 })
+
+    const restored = Object.assign(structuredClone(baseState()), JSON.parse(JSON.stringify(after)))
+    expect(restored.equipProfiles.find(p => p.id === 'g2')?.routineSwaps).toEqual({
+      r1: { [HACK]: ONE_LEG_EXT, [BB_CURL]: null },
+    })
+
+    const localStamped = structuredClone(after)
+    stampChange(before, localStamped, 200)
+    const remoteEdited = baseState({
+      equipProfiles: [
+        g1,
+        { ...g2Before, name: 'Hotel Gym', _ts: 250, _f: { name: 250 } },
+      ],
+      activeEquipId: 'g2',
+      _ts: 250,
+    })
+    const merged = mergeStates(localStamped, remoteEdited)
+    const mergedG2 = merged.equipProfiles.find(p => p.id === 'g2')
+    expect(mergedG2?.name).toBe('Hotel Gym')
+    expect(mergedG2?.routineSwaps).toEqual({ r1: { [HACK]: ONE_LEG_EXT, [BB_CURL]: null } })
+    expect(effectiveSwapsOf(mergedG2, 'r1')).toEqual({ [HACK]: ONE_LEG_EXT })
+  })
+})
+
+describe('vacated-slot fixed-point solver & swapCollisionReason', () => {
+  it('resolves vacated chain strictly one-hop (UPPER: A -> B, B -> C)', () => {
+    const routine = {
+      id: 'UPPER',
+      name: 'UPPER',
+      ex: [
+        { id: BB_CURL, sets: 2, reps: 10, weight: 20 },
+        { id: HACK, sets: 3, repsMin: 6, reps: 8, weight: 140, prog: 'rpt', rptRir: [2, 1, 0] },
+        { id: EZ_CURL, sets: 2, reps: 10, weight: 20 },
+        { id: LEG_EXT, sets: 4, repsMin: 10, reps: 12, weight: 60, prog: 'double' },
+      ],
+    }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { [LEG_EXT]: ONE_LEG_EXT } }
+    const st = baseState({ routines: [routine], equipProfiles: [{ id: 'g1', name: 'Main' }, g2], activeEquipId: 'g2' })
+
+    // B -> C is already active, so A -> B is allowed both globally and per-routine
+    expect(swapCollisionReason(st, 'g2', HACK, LEG_EXT)).toBeNull()
+    expect(swapCollisionReason(st, 'g2', HACK, LEG_EXT, { routineId: 'UPPER' })).toBeNull()
+
+    const g2Full = { ...g2, swaps: { [HACK]: LEG_EXT, [LEG_EXT]: ONE_LEG_EXT } }
+    const resolved = resolveRoutineSlots({ ...st, equipProfiles: [g2Full] }, routine, g2Full)
+    expect(resolved.map(x => [x.cfg.id, x.swappedFrom])).toEqual([
+      [BB_CURL, null],
+      [LEG_EXT, HACK],
+      [EZ_CURL, null],
+      [ONE_LEG_EXT, LEG_EXT],
+    ])
+    // Strictly one-hop: Slot 1 inherits HACK's rpt intent, Slot 3 inherits LEG_EXT's double intent
+    expect(resolved[1].cfg).toMatchObject({ id: LEG_EXT, sets: 3, repsMin: 6, reps: 8, prog: 'rpt', weight: 0 })
+    expect(resolved[3].cfg).toMatchObject({ id: ONE_LEG_EXT, sets: 4, repsMin: 10, reps: 12, prog: 'double', weight: 0 })
+    // Direct resolveGymSlot matches resolveRoutineSlots
+    expect(resolveGymSlot(routine.ex[1], g2Full, st, routine)).toEqual(resolved[1])
+  })
+
+  it('resolves 2-cycles and 3-cycles cleanly with zero duplicate final IDs', () => {
+    const r2 = {
+      id: 'r2', name: 'CYCLE2',
+      ex: [{ id: HACK, sets: 3, reps: 8, prog: 'rpt' }, { id: LEG_EXT, sets: 4, reps: 12, prog: 'double' }],
+    }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT, [LEG_EXT]: HACK } }
+    const st2 = baseState({ routines: [r2], equipProfiles: [g2], activeEquipId: 'g2' })
+    const res2 = resolveRoutineSlots(st2, r2, g2)
+    expect(res2.map(x => [x.cfg.id, x.swappedFrom])).toEqual([
+      [LEG_EXT, HACK],
+      [HACK, LEG_EXT],
+    ])
+
+    const r3 = {
+      id: 'r3', name: 'CYCLE3',
+      ex: [{ id: HACK, sets: 2, reps: 8 }, { id: LEG_EXT, sets: 2, reps: 10 }, { id: ONE_LEG_EXT, sets: 2, reps: 12 }],
+    }
+    const g3 = { id: 'g3', name: 'Gym C', swaps: { [HACK]: LEG_EXT, [LEG_EXT]: ONE_LEG_EXT, [ONE_LEG_EXT]: HACK } }
+    const st3 = baseState({ routines: [r3], equipProfiles: [g3], activeEquipId: 'g3' })
+    const res3 = resolveRoutineSlots(st3, r3, g3)
+    expect(res3.map(x => [x.cfg.id, x.swappedFrom])).toEqual([
+      [LEG_EXT, HACK],
+      [ONE_LEG_EXT, LEG_EXT],
+      [HACK, ONE_LEG_EXT],
+    ])
+  })
+
+  it('rolls back broken chains, missing/cardio blockers, target races, raw twins, and post-delete dangling swaps', () => {
+    const st0 = baseState()
+
+    // Broken chain: C is unswapped -> B reverts -> A reverts
+    const rBroken = { id: 'r1', name: 'BROKEN', ex: [{ id: HACK, sets: 2, reps: 8 }, { id: LEG_EXT, sets: 2, reps: 10 }, { id: ONE_LEG_EXT, sets: 2, reps: 12 }] }
+    const gBroken = { id: 'g2', name: 'B', swaps: { [HACK]: LEG_EXT, [LEG_EXT]: ONE_LEG_EXT } }
+    expect(resolveRoutineSlots(st0, rBroken, gBroken).map(x => [x.cfg.id, x.swappedFrom])).toEqual([
+      [HACK, null], [LEG_EXT, null], [ONE_LEG_EXT, null],
+    ])
+    expect(swapCollisionReason({ ...st0, routines: [rBroken], equipProfiles: [gBroken] }, 'g2', HACK, LEG_EXT))
+      .toEqual({ kind: 'in-routine', routineName: 'BROKEN' })
+
+    // Broken chain via cardio/missing target on B
+    const gMissing = { id: 'g2', name: 'B', swaps: { [HACK]: LEG_EXT, [LEG_EXT]: 'missing-ex' } }
+    expect(resolveRoutineSlots(st0, rBroken, gMissing).map(x => [x.cfg.id, x.swappedFrom])).toEqual([
+      [HACK, null], [LEG_EXT, null], [ONE_LEG_EXT, null],
+    ])
+    const gCardio = { id: 'g2', name: 'B', swaps: { [HACK]: LEG_EXT, [LEG_EXT]: ROW_CARDIO } }
+    expect(resolveRoutineSlots(st0, rBroken, gCardio).map(x => [x.cfg.id, x.swappedFrom])).toEqual([
+      [HACK, null], [LEG_EXT, null], [ONE_LEG_EXT, null],
+    ])
+
+    // Target-race rollback: [A, D, B] with A -> B, D -> C, B -> C (D wins C, B reverts, A reverts)
+    const rRace = { id: 'r2', name: 'RACE', ex: [{ id: HACK, sets: 2, reps: 8 }, { id: BB_CURL, sets: 2, reps: 10 }, { id: LEG_EXT, sets: 2, reps: 12 }] }
+    const gRace = { id: 'g2', name: 'B', swaps: { [HACK]: LEG_EXT, [BB_CURL]: EZ_CURL, [LEG_EXT]: EZ_CURL } }
+    expect(resolveRoutineSlots(st0, rRace, gRace).map(x => [x.cfg.id, x.swappedFrom])).toEqual([
+      [HACK, null], [EZ_CURL, BB_CURL], [LEG_EXT, null],
+    ])
+    expect(swapCollisionReason({ ...st0, routines: [rRace], equipProfiles: [{ id: 'g2', name: 'B', swaps: { [BB_CURL]: EZ_CURL, [LEG_EXT]: EZ_CURL } }] }, 'g2', HACK, LEG_EXT))
+      .toEqual({ kind: 'in-routine', routineName: 'RACE' })
+
+    // Twin-slot rollback: [B, B, A] with B -> C, A -> B (Slot 0 wins C, Slot 1 reverts to B, Slot 2 reverts to A)
+    const rTwin = { id: 'r3', name: 'TWIN', ex: [{ id: LEG_EXT, sets: 2, reps: 8 }, { id: LEG_EXT, sets: 2, reps: 10 }, { id: HACK, sets: 2, reps: 12 }] }
+    const gTwin = { id: 'g2', name: 'B', swaps: { [LEG_EXT]: ONE_LEG_EXT, [HACK]: LEG_EXT } }
+    expect(resolveRoutineSlots(st0, rTwin, gTwin).map(x => [x.cfg.id, x.swappedFrom])).toEqual([
+      [ONE_LEG_EXT, LEG_EXT], [LEG_EXT, null], [HACK, null],
+    ])
+    expect(swapCollisionReason({ ...st0, routines: [rTwin], equipProfiles: [{ id: 'g2', name: 'B', swaps: { [LEG_EXT]: ONE_LEG_EXT } }] }, 'g2', HACK, LEG_EXT))
+      .toEqual({ kind: 'in-routine', routineName: 'TWIN' })
+
+    // Post-delete safety: deleting B -> C while A -> B remains rolls A -> B cleanly back to A
+    const rPair = { id: 'r4', name: 'UPPER', ex: [{ id: HACK, sets: 3, reps: 8 }, { id: LEG_EXT, sets: 4, reps: 12 }] }
+    const gPair = { id: 'g2', name: 'B', swaps: { [HACK]: LEG_EXT, [LEG_EXT]: ONE_LEG_EXT } }
+    const afterDelete = withoutGymSwap({ ...st0, routines: [rPair], equipProfiles: [gPair] }, 'g2', LEG_EXT)
+    expect(resolveRoutineSlots(st0, rPair, afterDelete[0]).map(x => [x.cfg.id, x.swappedFrom])).toEqual([
+      [HACK, null], [LEG_EXT, null],
+    ])
+  })
+
+  it('rejects null suppression when another swap depends on that slot, and allows shadowed global swaps', () => {
+    const rUpper = { id: 'UPPER', name: 'UPPER', ex: [{ id: HACK, sets: 3, reps: 8 }, { id: LEG_EXT, sets: 4, reps: 12 }] }
+    const rLower = { id: 'LOWER', name: 'LOWER', ex: [{ id: HACK, sets: 3, reps: 8 }] }
+    const g2 = {
+      id: 'g2', name: 'Gym B',
+      swaps: { [HACK]: LEG_EXT, [LEG_EXT]: ONE_LEG_EXT },
+    }
+    const st = baseState({ routines: [rUpper, rLower], equipProfiles: [g2], activeEquipId: 'g2' })
+
+    // Suppressing LEG_EXT on UPPER would un-vacate LEG_EXT while HACK -> LEG_EXT depends on it
+    expect(swapCollisionReason(st, 'g2', LEG_EXT, null, { routineId: 'UPPER' })).toEqual({
+      kind: 'swap-collision',
+      routineName: 'UPPER',
+      otherFromId: HACK,
+    })
+    // Suppressing HACK on UPPER is fine (nothing targets HACK)
+    expect(swapCollisionReason(st, 'g2', HACK, null, { routineId: 'UPPER' })).toBeNull()
+
+    // Global swap HACK -> LEG_EXT is allowed when the only routine containing both already suppresses/overrides HACK
+    const gShadow = { id: 'g2', name: 'Gym B', routineSwaps: { UPPER: { [HACK]: null } } }
+    const stShadow = baseState({ routines: [rUpper, rLower], equipProfiles: [gShadow], activeEquipId: 'g2' })
+    expect(swapCollisionReason(stShadow, 'g2', HACK, LEG_EXT)).toBeNull()
+
+    // Still blocked if another unshadowed routine contains both HACK and LEG_EXT unvacated
+    const rBoth2 = { id: 'OTHER', name: 'OTHER', ex: [{ id: HACK, sets: 3, reps: 8 }, { id: LEG_EXT, sets: 3, reps: 10 }] }
+    expect(swapCollisionReason({ ...stShadow, routines: [rUpper, rBoth2] }, 'g2', HACK, LEG_EXT)).toEqual({
+      kind: 'in-routine',
+      routineName: 'OTHER',
+    })
+  })
+})
+
+describe('gymSwapFrom-first consumer hardening (UPPER: A -> B, B -> C and 2-cycles)', () => {
+  const mkUpperState = (swaps, over = {}) => {
+    const routine = {
+      id: 'UPPER',
+      name: 'UPPER',
+      ex: [
+        { id: BB_CURL, sets: 2, reps: 10, weight: 20, prog: 'off' },
+        { id: HACK, sets: 3, repsMin: 6, reps: 8, weight: 140, prog: 'rpt', rptRir: [2, 1, 0], topMinRir: 2 },
+        { id: EZ_CURL, sets: 2, reps: 10, weight: 20, prog: 'off' },
+        { id: LEG_EXT, sets: 4, repsMin: 10, reps: 12, weight: 60, prog: 'double' },
+      ],
+    }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B', ...swaps }
+    return {
+      routine,
+      g1,
+      g2,
+      st: baseState({ routines: [routine], equipProfiles: [g1, g2], activeEquipId: 'g2', ...over }),
+    }
+  }
+
+  it('finishCompare matches Entry 2 by gymSwapFrom (Slot 2 rpt), not Slot 4 (double), and returns next: null if swap removed', () => {
+    const { routine, g1, st } = mkUpperState({ swaps: { [HACK]: LEG_EXT, [LEG_EXT]: ONE_LEG_EXT } })
+    const built = buildCombinedEntries(st, ['UPPER']).entries
+    expect(built[1].id).toBe(LEG_EXT)
+    expect(built[1].gymSwapFrom).toBe(HACK)
+    expect(built[3].id).toBe(ONE_LEG_EXT)
+    expect(built[3].gymSwapFrom).toBe(LEG_EXT)
+
+    built[1].sets = [{ w: 100, r: 8, rpe: 8, done: true }, { w: 95, r: 8, rpe: 9, done: true }, { w: 90, r: 8, rpe: 10, done: true }]
+    built[3].sets = [{ w: 50, r: 10, done: true }]
+    const saved = buildCompletedWorkout({ id: 'w-u', d: '2026-12-20', start: 1000, routineIds: ['UPPER'], name: 'UPPER', gym: { id: 'g2', name: 'Gym B' }, entries: built }, { end: 5000 })
+    const after = { ...st, workouts: [saved], active: null }
+
+    const rows = finishCompare(after, saved)
+    const rowForB = rows.find(r => r.id === LEG_EXT)
+    // Slot 2 is 3x6-8 rpt -> 100x8 @ RPE 8 climbs to 105x6 (NOT Slot 4's 4x10-12 double!)
+    expect(rowForB?.next).toMatchObject({ w: 105, r: 6, sets: 3, kind: 'up' })
+
+    // If the gym swap is later removed, finishCompare returns next: null rather than falling back to Slot 4
+    const noSwapSt = { ...after, equipProfiles: [g1, { id: 'g2', name: 'Gym B' }] }
+    expect(finishCompare(noSwapSt, saved).find(r => r.id === LEG_EXT)?.next).toBeNull()
+    expect(routine).toBeTruthy()
+  })
+
+  it('rpt-preview previews Slot 2 for Entry 2 in both vacated chains and 2-cycles', () => {
+    // Vacated chain A -> B, B -> C
+    const { st: stChain } = mkUpperState({ swaps: { [HACK]: LEG_EXT, [LEG_EXT]: ONE_LEG_EXT } })
+    const eChain = buildCombinedEntries(stChain, ['UPPER']).entries
+    eChain[1].sets[0] = { w: 100, r: 8, rpe: 8, done: true }
+    const activeChain = { id: 'w-p1', d: '2026-12-20', start: 1000, routineIds: ['UPPER'], name: 'UPPER', gym: { id: 'g2', name: 'Gym B' }, entries: eChain }
+    const prevChain = previewNextRptSession({ ...stChain, active: activeChain }, 1)
+    expect(prevChain).toMatchObject({ entryId: LEG_EXT, routineId: 'UPPER', slotIdx: 1, weight: 105, reps: 6, sets: 3, kind: 'up' })
+
+    // 2-cycle A <-> B
+    const rCycle = {
+      id: 'UPPER', name: 'UPPER',
+      ex: [
+        { id: HACK, sets: 3, repsMin: 6, reps: 8, weight: 140, prog: 'rpt', rptRir: [2, 1, 0], topMinRir: 2 },
+        { id: LEG_EXT, sets: 4, repsMin: 10, reps: 12, weight: 60, prog: 'double' },
+      ],
+    }
+    const g2Cycle = { id: 'g2', name: 'Gym B', routineSwaps: { UPPER: { [HACK]: LEG_EXT, [LEG_EXT]: HACK } } }
+    const stCycle = baseState({ routines: [rCycle], equipProfiles: [{ id: 'g1', name: 'Main' }, g2Cycle], activeEquipId: 'g2' })
+    const eCycle = buildCombinedEntries(stCycle, ['UPPER']).entries
+    eCycle[0].sets[0] = { w: 100, r: 8, rpe: 8, done: true }
+    const activeCycle = { id: 'w-p2', d: '2026-12-20', start: 1000, routineIds: ['UPPER'], name: 'UPPER', gym: { id: 'g2', name: 'Gym B' }, entries: eCycle }
+    const prevCycle = previewNextRptSession({ ...stCycle, active: activeCycle }, 0)
+    expect(prevCycle).toMatchObject({ entryId: LEG_EXT, routineId: 'UPPER', slotIdx: 0, weight: 105, reps: 6, sets: 3, kind: 'up' })
+  })
+
+  it('leftoversOf and leadEntries key off gymSwapFrom rather than resolved id', () => {
+    const { st } = mkUpperState({ swaps: { [HACK]: LEG_EXT, [LEG_EXT]: ONE_LEG_EXT } })
+    const built = buildCombinedEntries(st, ['UPPER']).entries
+    // Finish Slot 0 (BB_CURL), Slot 1 (id: LEG_EXT, gymSwapFrom: HACK), Slot 2 (EZ_CURL); SKIP Slot 3 (id: ONE_LEG_EXT, gymSwapFrom: LEG_EXT)
+    const doneEntries = built.slice(0, 3).map(e => ({ ...e, sets: [{ w: 50, r: 8, done: true }] }))
+    const w = buildCompletedWorkout({ id: 'w-left', d: '2026-12-20', start: 1000, routineIds: ['UPPER'], name: 'UPPER', gym: { id: 'g2', name: 'Gym B' }, entries: doneEntries }, { end: 4000 })
+    const after = { ...st, workouts: [w] }
+
+    const left = leftoversOf(after, '2026-12-21')
+    expect(left?.ex).toEqual([{ rid: 'UPPER', id: LEG_EXT }])
+    // leadEntries must return ONLY Slot 3 (ONE_LEG_EXT with gymSwapFrom: LEG_EXT), NOT Slot 1 (LEG_EXT with gymSwapFrom: HACK)
+    const lead = leadEntries(after, left)
+    expect(lead.map(e => [e.id, e.gymSwapFrom])).toEqual([[ONE_LEG_EXT, LEG_EXT]])
+  })
+
+  it('routineOffers emits [] for vacated chain and 2-cycle, and routineSlotIndex returns -1 for gymSwapFrom entries', () => {
+    const { routine, st } = mkUpperState({ swaps: { [HACK]: LEG_EXT, [LEG_EXT]: ONE_LEG_EXT } })
+    const built = buildCombinedEntries(st, ['UPPER']).entries
+    const logged = built.map(e => ({ ...e, sets: e.sets.map(s => ({ ...s, done: true })) }))
+    const active = { id: 'w-o', start: 1000, routineIds: ['UPPER'], routineId: 'UPPER', entries: logged }
+    expect(routineOffers(active, [routine])).toEqual([])
+
+    // 2-cycle A <-> B also emits []
+    const rCycle = {
+      id: 'UPPER', name: 'UPPER', prog: 'off',
+      ex: [{ id: HACK, sets: 2, reps: 8, weight: 100 }, { id: LEG_EXT, sets: 2, reps: 10, weight: 60 }],
+    }
+    const g2Cycle = { id: 'g2', name: 'Gym B', routineSwaps: { UPPER: { [HACK]: LEG_EXT, [LEG_EXT]: HACK } } }
+    const stCycle = baseState({ routines: [rCycle], equipProfiles: [{ id: 'g1', name: 'Main' }, g2Cycle], activeEquipId: 'g2' })
+    const builtCycle = buildCombinedEntries(stCycle, ['UPPER']).entries
+    const activeCycle = { id: 'w-oc', start: 1000, routineIds: ['UPPER'], routineId: 'UPPER', entries: builtCycle.map(e => ({ ...e, sets: e.sets.map(s => ({ ...s, done: true })) })) }
+    expect(routineOffers(activeCycle, [rCycle])).toEqual([])
+
+    // Entry 1 (id: LEG_EXT, gymSwapFrom: HACK) must NOT match Slot 3 (id: LEG_EXT)
+    expect(routineSlotIndex(routine, built, 1)).toBe(-1)
+    expect(routineChangesFromEntry(routine, [{ ...built[1], note: 'Changed' }, ...built.slice(2)], 0)).toBeNull()
+    // Direct unswapped twin check excludes earlier gymSwapFrom entry
+    const twinEntries = [
+      { id: LEG_EXT, rid: 'UPPER', gymSwapFrom: HACK, sets: [] },
+      { id: LEG_EXT, rid: 'UPPER', sets: [] },
+    ]
+    expect(routineSlotIndex(routine, twinEntries, 1)).toBe(3)
+  })
+})
+
+describe('reResolveWorkoutForGym: routineSwaps, vacated chains, cycles, and cascading locks', () => {
+  it('unlocks and reverts routine-scoped swaps cleanly on Gym B -> Main', () => {
+    const r = { id: 'UPPER', name: 'UPPER', prog: 'off', ex: [{ id: HACK, sets: 2, reps: 8, weight: 100 }] }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B', routineSwaps: { UPPER: { [HACK]: LEG_EXT } } }
+    const st = baseState({ routines: [r], equipProfiles: [g1, g2], activeEquipId: 'g2' })
+    const built = buildCombinedEntries(st, ['UPPER']).entries
+    expect(built[0].id).toBe(LEG_EXT)
+    expect(built[0].gymSwapFrom).toBe(HACK)
+
+    const active = { id: 'w-rs', d: '2026-12-20', start: 1000, routineIds: ['UPPER'], gym: { id: 'g2', name: 'Gym B' }, entries: built }
+    const back = reResolveWorkoutForGym(active, st, g1)
+    expect(back.swaps).toEqual([{ index: 0, fromId: LEG_EXT, toId: HACK }])
+    expect(back.active.entries[0].id).toBe(HACK)
+    expect(back.active.entries[0].gymSwapFrom).toBeUndefined()
+  })
+
+  it('switches Main -> Gym B -> Main cleanly for vacated chain (A -> B, B -> C) and 2-cycle (A <-> B)', () => {
+    const r = {
+      id: 'UPPER', name: 'UPPER', prog: 'off',
+      ex: [{ id: HACK, sets: 2, reps: 8, weight: 100 }, { id: LEG_EXT, sets: 2, reps: 10, weight: 60 }],
+    }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2Chain = { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT, [LEG_EXT]: ONE_LEG_EXT } }
+    const stChain = baseState({ routines: [r], equipProfiles: [g1, g2Chain], activeEquipId: 'g1' })
+    const active0 = { id: 'w-c', d: '2026-12-20', start: 1000, routineIds: ['UPPER'], gym: { id: 'g1', name: 'Main' }, entries: buildCombinedEntries(stChain, ['UPPER']).entries }
+
+    const toB = reResolveWorkoutForGym(active0, stChain, g2Chain)
+    expect(toB.active.entries.map(e => [e.id, e.gymSwapFrom])).toEqual([[LEG_EXT, HACK], [ONE_LEG_EXT, LEG_EXT]])
+    const toMain = reResolveWorkoutForGym(toB.active, { ...stChain, activeEquipId: 'g2' }, g1)
+    expect(toMain.active.entries.map(e => [e.id, e.gymSwapFrom])).toEqual([[HACK, undefined], [LEG_EXT, undefined]])
+
+    // 2-cycle A <-> B
+    const g2Cycle = { id: 'g2', name: 'Gym B', routineSwaps: { UPPER: { [HACK]: LEG_EXT, [LEG_EXT]: HACK } } }
+    const stCycle = baseState({ routines: [r], equipProfiles: [g1, g2Cycle], activeEquipId: 'g1' })
+    const cycB = reResolveWorkoutForGym(active0, stCycle, g2Cycle)
+    expect(cycB.active.entries.map(e => [e.id, e.gymSwapFrom])).toEqual([[LEG_EXT, HACK], [HACK, LEG_EXT]])
+    const cycMain = reResolveWorkoutForGym(cycB.active, { ...stCycle, activeEquipId: 'g2' }, g1)
+    expect(cycMain.active.entries.map(e => [e.id, e.gymSwapFrom])).toEqual([[HACK, undefined], [LEG_EXT, undefined]])
+  })
+
+  it('prevents duplicates on cascading locked-entry collisions during Main -> Gym B and Gym B -> Main', () => {
+    const r = {
+      id: 'UPPER', name: 'UPPER', prog: 'off',
+      ex: [
+        { id: HACK, sets: 2, reps: 8, weight: 100 },
+        { id: LEG_EXT, sets: 2, reps: 10, weight: 60 },
+        { id: ONE_LEG_EXT, sets: 2, reps: 12, weight: 40 },
+      ],
+    }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT, [LEG_EXT]: ONE_LEG_EXT, [ONE_LEG_EXT]: BB_CURL } }
+    const st = baseState({ routines: [r], equipProfiles: [g1, g2], activeEquipId: 'g1' })
+
+    // Main -> Gym B with Slot 1 (LEG_EXT) locked: Slot 0 (HACK) stays HACK while Slot 2 swaps to BB_CURL
+    const startMain = buildCombinedEntries(st, ['UPPER']).entries
+    startMain[1] = { ...startMain[1], sets: [{ w: 60, r: 10, done: true }] }
+    const resToB = reResolveWorkoutForGym({ id: 'w-l1', d: '2026-12-20', start: 1000, routineIds: ['UPPER'], gym: { id: 'g1', name: 'Main' }, entries: startMain }, st, g2)
+    expect(resToB.active.entries.map(e => e.id)).toEqual([HACK, LEG_EXT, BB_CURL])
+
+    // Gym B -> Main with Entry 0 (id: LEG_EXT, gymSwapFrom: HACK) locked: Entry 1 stays ONE_LEG_EXT and cascades to Entry 2 staying BB_CURL
+    const stAtB = { ...st, activeEquipId: 'g2' }
+    const startB = buildCombinedEntries(stAtB, ['UPPER']).entries
+    startB[0] = { ...startB[0], sets: [{ w: 60, r: 8, done: true }] }
+    const resToMain = reResolveWorkoutForGym({ id: 'w-l2', d: '2026-12-20', start: 1000, routineIds: ['UPPER'], gym: { id: 'g2', name: 'Gym B' }, entries: startB }, stAtB, g1)
+    expect(resToMain.swaps).toEqual([])
+    expect(resToMain.active.entries.map(e => e.id)).toEqual([LEG_EXT, ONE_LEG_EXT, BB_CURL])
+  })
+})
+
+describe('manualSwapCandidates & applySavedGymSwaps: routine scoping, topological order, cycles', () => {
+  it('surfaces routine-only collision-avoiding candidates and multi-routine global override defaults', () => {
+    const rUpper = { id: 'UPPER', name: 'UPPER', prog: 'off', ex: [{ id: HACK, sets: 2, reps: 8 }, { id: BB_CURL, sets: 2, reps: 10 }] }
+    const rLower = { id: 'LOWER', name: 'LOWER', prog: 'off', ex: [{ id: HACK, sets: 2, reps: 8 }, { id: LEG_EXT, sets: 2, reps: 10 }] }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B', swaps: { [BB_CURL]: EZ_CURL }, routineSwaps: { UPPER: { [BB_CURL]: ONE_LEG_EXT } } }
+    const st = baseState({ routines: [rUpper, rLower], equipProfiles: [g1, g2], activeEquipId: 'g2' })
+
+    const active = {
+      id: 'w-m1', d: '2026-12-20', start: 1000, routineIds: ['UPPER'], gym: { id: 'g2', name: 'Gym B' },
+      entries: [
+        // Collides in LOWER (LEG_EXT already in LOWER) -> scopeOnly for UPPER
+        { id: LEG_EXT, rid: 'UPPER', manualSwapFrom: HACK, sets: [{ w: 50, r: 8, done: true }] },
+        // Replaces existing routine override ONE_LEG_EXT on UPPER -> scopeOnly for UPPER
+        { id: EZ_CURL, rid: 'UPPER', manualSwapFrom: BB_CURL, sets: [{ w: 20, r: 10, done: true }] },
+      ],
+    }
+    expect(manualSwapCandidates(active, st)).toEqual([
+      { fromId: HACK, toId: LEG_EXT, gymId: 'g2', gymName: 'Gym B', previousToId: null, routineId: 'UPPER', routineName: 'UPPER', scopeOnly: true },
+      { fromId: BB_CURL, toId: EZ_CURL, gymId: 'g2', gymName: 'Gym B', previousToId: ONE_LEG_EXT, routineId: 'UPPER', routineName: 'UPPER', scopeOnly: true },
+    ])
+
+    // Overriding a global swap used in 2 routines defaults to routine-scoped (not scopeOnly)
+    const g2Global = { id: 'g2', name: 'Gym B', swaps: { [HACK]: EZ_CURL } }
+    const stGlobal = baseState({ routines: [rUpper, rLower], equipProfiles: [g1, g2Global], activeEquipId: 'g2' })
+    const activeGlobal = {
+      id: 'w-m2', d: '2026-12-20', start: 1000, routineIds: ['UPPER'], gym: { id: 'g2', name: 'Gym B' },
+      entries: [{ id: ONE_LEG_EXT, rid: 'UPPER', manualSwapFrom: HACK, sets: [{ w: 50, r: 8, done: true }] }],
+    }
+    expect(manualSwapCandidates(activeGlobal, stGlobal)).toEqual([
+      { fromId: HACK, toId: ONE_LEG_EXT, gymId: 'g2', gymName: 'Gym B', previousToId: EZ_CURL, routineId: 'UPPER', routineName: 'UPPER' },
+    ])
+
+    // Applying a routine-scoped swap writes routineSwaps[rid] and leaves swaps untouched
+    const wSaved = { id: 'w-s1', entries: [{ id: LEG_EXT, rid: 'UPPER', sets: [{ w: 50, r: 8, done: true }] }, { id: LEG_EXT, rid: 'LOWER', sets: [{ w: 60, r: 10, done: true }] }] }
+    const stApply = { ...st, workouts: [wSaved] }
+    expect(applySavedGymSwaps(stApply, 'w-s1', [{ gymId: 'g2', fromId: HACK, toId: LEG_EXT, routineId: 'UPPER' }])).toBe(1)
+    expect(stApply.equipProfiles[1].routineSwaps.UPPER[HACK]).toBe(LEG_EXT)
+    expect(stApply.equipProfiles[1].swaps).toEqual({ [BB_CURL]: EZ_CURL })
+    expect(wSaved.entries[0].gymSwapFrom).toBe(HACK)
+    expect(wSaved.entries[1].gymSwapFrom).toBeUndefined()
+  })
+
+  it('topologically sorts simultaneous vacating chains and applies chains and 2-cycles regardless of order', () => {
+    const r = { id: 'UPPER', name: 'UPPER', prog: 'off', ex: [{ id: HACK, sets: 2, reps: 8 }, { id: LEG_EXT, sets: 2, reps: 10 }] }
+    const g1 = { id: 'g1', name: 'Main' }
+    const g2 = { id: 'g2', name: 'Gym B' }
+    const st = baseState({ routines: [r], equipProfiles: [g1, g2], activeEquipId: 'g2' })
+
+    // Workout order has HACK -> LEG_EXT before LEG_EXT -> ONE_LEG_EXT
+    const activeChain = {
+      id: 'w-ch', d: '2026-12-20', start: 1000, routineIds: ['UPPER'], gym: { id: 'g2', name: 'Gym B' },
+      entries: [
+        { id: LEG_EXT, rid: 'UPPER', manualSwapFrom: HACK, sets: [{ w: 50, r: 8, done: true }] },
+        { id: ONE_LEG_EXT, rid: 'UPPER', manualSwapFrom: LEG_EXT, sets: [{ w: 40, r: 10, done: true }] },
+      ],
+    }
+    const cands = manualSwapCandidates(activeChain, st)
+    expect(cands.map(c => [c.fromId, c.toId])).toEqual([
+      [LEG_EXT, ONE_LEG_EXT],
+      [HACK, LEG_EXT],
+    ])
+
+    // applySavedGymSwaps succeeds even when passed in dependent-first order [HACK -> LEG_EXT, LEG_EXT -> ONE_LEG_EXT]
+    const wChain = { id: 'w-ch', entries: activeChain.entries.map(({ manualSwapFrom: _, ...e }) => e) }
+    const stChain = { ...st, workouts: [wChain] }
+    expect(applySavedGymSwaps(stChain, 'w-ch', [
+      { gymId: 'g2', fromId: HACK, toId: LEG_EXT },
+      { gymId: 'g2', fromId: LEG_EXT, toId: ONE_LEG_EXT },
+    ])).toBe(2)
+    expect(stChain.equipProfiles[1].swaps).toEqual({ [HACK]: LEG_EXT, [LEG_EXT]: ONE_LEG_EXT })
+    expect(wChain.entries.map(e => e.gymSwapFrom)).toEqual([HACK, LEG_EXT])
+
+    // 2-cycle [HACK -> LEG_EXT, LEG_EXT -> HACK] both surface and apply together
+    const activeCycle = {
+      id: 'w-cy', d: '2026-12-20', start: 1000, routineIds: ['UPPER'], gym: { id: 'g2', name: 'Gym B' },
+      entries: [
+        { id: LEG_EXT, rid: 'UPPER', manualSwapFrom: HACK, sets: [{ w: 50, r: 8, done: true }] },
+        { id: HACK, rid: 'UPPER', manualSwapFrom: LEG_EXT, sets: [{ w: 100, r: 10, done: true }] },
+      ],
+    }
+    expect(manualSwapCandidates(activeCycle, st).map(c => [c.fromId, c.toId])).toEqual([
+      [HACK, LEG_EXT],
+      [LEG_EXT, HACK],
+    ])
+    const wCycle = { id: 'w-cy', entries: activeCycle.entries.map(({ manualSwapFrom: _, ...e }) => e) }
+    const stCycle = { ...st, workouts: [wCycle] }
+    expect(applySavedGymSwaps(stCycle, 'w-cy', [
+      { gymId: 'g2', fromId: HACK, toId: LEG_EXT },
+      { gymId: 'g2', fromId: LEG_EXT, toId: HACK },
+    ])).toBe(2)
+    expect(stCycle.equipProfiles[1].swaps).toEqual({ [HACK]: LEG_EXT, [LEG_EXT]: HACK })
+    expect(wCycle.entries.map(e => e.gymSwapFrom)).toEqual([HACK, LEG_EXT])
   })
 })
