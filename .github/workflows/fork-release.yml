@@ -1,0 +1,466 @@
+# Fork-owned release workflow: tests, builds, signs, verifies, and publishes
+# the Standard sideloadRelease APK on a v* tag push.
+#
+# Manual workflow_dispatch always runs as a dry run: it executes the full
+# verification, signing, and APK verification pipeline, then uploads the
+# staged APK and checksums as a workflow artifact without creating or
+# publishing a GitHub Release.
+#
+# Intentionally skips frontend/garmin/check.mjs (frontend/garmin/manifest.xml
+# stays at the upstream 3-part version on this fork) and explicitly runs
+# `npm run test:fatigue-probe` so it is never shadowed by the Garmin check.
+# Reuses the fork-only conditional keystore.properties block in
+# frontend/android/app/build.gradle without touching any upstream files.
+name: Fork Android Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+
+env:
+  NODE_VERSION: '26'
+  FORCE_COLOR: '1'
+  EXPECTED_APP_ID: 'com.veselintodorov.opengym'
+  EXPECTED_CERT_SHA256: '4ef3169053dc0327f58f62120a6ba2050786232a47440978d73a1fa28491c67b'
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Preflight version, ancestry, and release checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          VER=$(node -p "JSON.parse(require('fs').readFileSync('frontend/package.json', 'utf8')).version")
+          APP_ID=$(node -p "const s=require('fs').readFileSync('frontend/android/app/build.gradle','utf8'); (s.match(/applicationId\s+\"([^\"]+)\"/)||[])[1]||''")
+          GRADLE_VER=$(node -p "const s=require('fs').readFileSync('frontend/android/app/build.gradle','utf8'); (s.match(/versionName\s+\"([^\"]+)\"/)||[])[1]||''")
+          GRADLE_CODE=$(node -p "const s=require('fs').readFileSync('frontend/android/app/build.gradle','utf8'); (s.match(/versionCode\s+(\d+)/)||[])[1]||''")
+
+          if [ -z "$VER" ] || [ -z "$APP_ID" ] || [ -z "$GRADLE_VER" ] || [ -z "$GRADLE_CODE" ]; then
+            echo "::error::Failed to parse version/appId/versionName/versionCode from package.json or build.gradle"
+            exit 1
+          fi
+          if [ "$APP_ID" != "$EXPECTED_APP_ID" ]; then
+            echo "::error::applicationId '$APP_ID' does not match expected '$EXPECTED_APP_ID'"
+            exit 1
+          fi
+          if [ "$VER" != "$GRADLE_VER" ]; then
+            echo "::error::frontend/package.json version ($VER) does not match build.gradle versionName ($GRADLE_VER)"
+            exit 1
+          fi
+
+          IS_TAG=0
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            IS_TAG=1
+            TAG="$GITHUB_REF_NAME"
+            TAG_VER="${TAG#v}"
+            if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+              echo "::error::Tag '$TAG' must match vX.Y.Z or vX.Y.Z.W (prerelease tags are rejected so they cannot become latest)"
+              exit 1
+            fi
+            node scripts/ci/release-check.mjs "$TAG"
+            if [ "$VER" != "$TAG_VER" ] || [ "$GRADLE_VER" != "$TAG_VER" ]; then
+              echo "::error::Version mismatch against tag '$TAG': package.json=$VER, build.gradle versionName=$GRADLE_VER"
+              exit 1
+            fi
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+              || { echo "::error::$TAG points at ${GITHUB_SHA::8}, which is not on origin/main"; exit 1; }
+
+            PUBLISHED_EXISTS=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" \
+              | TAG="$TAG" node -e "const r=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(r.filter(x=>x.tag_name===process.env.TAG && !x.draft).length)")
+            if [ "$PUBLISHED_EXISTS" != "0" ]; then
+              echo "::error::A published release for '$TAG' already exists; refusing to overwrite it"
+              exit 1
+            fi
+          fi
+
+          PREV_TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name')
+          if [ -z "$PREV_TAG" ] || [ "$PREV_TAG" = "null" ]; then
+            echo "::error::Could not determine tag of latest published release from repos/${GITHUB_REPOSITORY}/releases/latest"
+            exit 1
+          fi
+          git rev-parse --verify "refs/tags/${PREV_TAG}^{commit}" >/dev/null \
+            || { echo "::error::Latest published release tag '$PREV_TAG' is not present in git tags"; exit 1; }
+          PREV_CODE=$(git show "refs/tags/${PREV_TAG}:frontend/android/app/build.gradle" \
+            | node -e "const s=require('fs').readFileSync(0,'utf8'); console.log((s.match(/versionCode\s+(\d+)/)||[])[1]||'')")
+          if [ -z "$PREV_CODE" ]; then
+            echo "::error::Could not parse versionCode from build.gradle at latest published release tag '$PREV_TAG'"
+            exit 1
+          fi
+
+          echo "Current: version=$VER, versionCode=$GRADLE_CODE, applicationId=$APP_ID"
+          echo "Latest published release: $PREV_TAG (versionCode=$PREV_CODE)"
+          if [ "$GRADLE_CODE" -le "$PREV_CODE" ]; then
+            if [ "$IS_TAG" = "1" ]; then
+              echo "::error::versionCode ($GRADLE_CODE) must be strictly greater than latest published release $PREV_TAG ($PREV_CODE)"
+              exit 1
+            fi
+            echo "::warning::Dry run: versionCode $GRADLE_CODE <= latest published release $PREV_TAG ($PREV_CODE); a tag push would fail this check"
+          else
+            echo "OK: versionCode $GRADLE_CODE > latest published release $PREV_TAG ($PREV_CODE)"
+          fi
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: frontend
+
+      - name: Unit, component, and native localization tests
+        run: npm test
+        working-directory: frontend
+
+      - name: Type check
+        run: npm run typecheck
+        working-directory: frontend
+
+      - name: Locale packs are in sync
+        run: node scripts/check-locales.mjs
+        working-directory: frontend
+
+      - name: Untranslated strings in src (report only)
+        run: node scripts/check-source-strings.mjs
+        working-directory: frontend
+
+      # Explicitly run here because test.yml skips this after the expected Garmin manifest mismatch.
+      - name: Fatigue model property probe
+        run: npm run test:fatigue-probe
+        working-directory: frontend
+
+      - name: Web build and season-clock check
+        run: npm run build && node scripts/check-season-clock.mjs dist
+        working-directory: frontend
+
+  build-and-release:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+        with:
+          cache-read-only: true
+          add-job-summary: on-failure
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: frontend
+
+      - name: Phone bundle + cap sync + bundle check
+        run: npm run build:mobile
+        working-directory: frontend
+
+      # Run Android JVM unit tests before writing signing secrets to disk.
+      - name: Android JVM unit tests
+        working-directory: frontend/android
+        run: ./gradlew --no-daemon testSideloadDebugUnitTest
+
+      - name: Prepare keystore and keystore.properties
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          missing=""
+          [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] || missing="${missing} ANDROID_KEYSTORE_BASE64"
+          [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] || missing="${missing} ANDROID_KEYSTORE_PASSWORD"
+          [ -n "${ANDROID_KEY_ALIAS:-}" ] || missing="${missing} ANDROID_KEY_ALIAS"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required repository secret(s):${missing}"
+            exit 1
+          fi
+
+          KS_PATH="${RUNNER_TEMP}/release.jks"
+          PROPS_PATH="frontend/android/keystore.properties"
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KS_PATH"
+          chmod 600 "$KS_PATH"
+          test -s "$KS_PATH" || { echo "::error::Decoded keystore file is empty"; exit 1; }
+
+          # Pre-build certificate pin check (password supplied via env, never argv).
+          CERT_OUT=$(LC_ALL=C keytool -list -v -keystore "$KS_PATH" -alias "$ANDROID_KEY_ALIAS" -storepass:env ANDROID_KEYSTORE_PASSWORD)
+          CERT_SHA256=$(printf '%s\n' "$CERT_OUT" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          if [ -z "$CERT_SHA256" ]; then
+            echo "::error::Could not extract SHA256 certificate fingerprint from keystore for alias"
+            exit 1
+          fi
+          if [ "$CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::Keystore certificate SHA-256 ($CERT_SHA256) does not match pinned v1.4.7.2 fingerprint ($EXPECTED_CERT_SHA256)"
+            exit 1
+          fi
+          echo "OK: Keystore certificate SHA-256 matches pinned v1.4.7.2 fingerprint"
+
+          KS_PATH="$KS_PATH" PROPS_PATH="$PROPS_PATH" node -e '
+            const fs = require("fs")
+            const esc = (v, label) => {
+              if (/[\r\n]/.test(v)) throw new Error(`${label} contains a newline character`)
+              let out = ""
+              let leading = true
+              for (const ch of v) {
+                const cp = ch.codePointAt(0)
+                if (ch === "\\") { out += "\\\\"; leading = false }
+                else if (leading && (ch === " " || ch === "\t" || ch === "\f")) {
+                  out += ch === " " ? "\\ " : ch === "\t" ? "\\t" : "\\f"
+                } else if (leading && (ch === "#" || ch === "!")) {
+                  out += "\\" + ch; leading = false
+                } else if (cp < 0x20 || cp > 0x7e) {
+                  out += "\\u" + cp.toString(16).padStart(4, "0"); leading = false
+                } else {
+                  out += ch; leading = false
+                }
+              }
+              return out
+            }
+            const lines = [
+              `storeFile=${esc(process.env.KS_PATH, "storeFile")}`,
+              `storePassword=${esc(process.env.ANDROID_KEYSTORE_PASSWORD, "ANDROID_KEYSTORE_PASSWORD")}`,
+              `keyAlias=${esc(process.env.ANDROID_KEY_ALIAS.trim(), "ANDROID_KEY_ALIAS")}`,
+            ]
+            const keyPass = process.env.ANDROID_KEY_PASSWORD || ""
+            if (keyPass.length > 0) {
+              lines.push(`keyPassword=${esc(keyPass, "ANDROID_KEY_PASSWORD")}`)
+            }
+            fs.writeFileSync(process.env.PROPS_PATH, lines.join("\n") + "\n", { mode: 0o600 })
+          '
+          chmod 600 "$PROPS_PATH"
+
+      - name: Build signed sideloadRelease APK
+        working-directory: frontend/android
+        run: ./gradlew --no-daemon clean assembleSideloadRelease
+
+      - name: Delete keystore and keystore.properties
+        if: always()
+        run: |
+          set -euo pipefail
+          for f in "frontend/android/keystore.properties" "${RUNNER_TEMP}/release.jks"; do
+            if [ -e "$f" ] || [ -L "$f" ]; then
+              shred -u "$f" 2>/dev/null || rm -f "$f"
+            fi
+            test ! -e "$f" && test ! -L "$f" || { echo "::error::Failed to remove sensitive file: $f"; exit 1; }
+          done
+          echo "OK: keystore.properties and release.jks removed"
+
+      - name: Verify signed APK
+        id: verify_apk
+        run: |
+          set -euo pipefail
+
+          APK="frontend/android/app/build/outputs/apk/sideload/release/app-sideload-release.apk"
+          UNSIGNED="frontend/android/app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk"
+          if [ ! -f "$APK" ]; then
+            if [ -f "$UNSIGNED" ]; then
+              echo "::error::Expected signed APK at $APK, but only unsigned APK was produced ($UNSIGNED). Check keystore.properties loading in build.gradle."
+            else
+              echo "::error::Signed release APK not found at $APK"
+            fi
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BT=""
+          for d in $(ls -d "${SDK_ROOT}/build-tools/"* 2>/dev/null | sort -V -r); do
+            if [ -x "$d/apksigner" ] && [ -x "$d/aapt2" ] && [ -x "$d/zipalign" ]; then
+              BT="$d"
+              break
+            fi
+          done
+          if [ -z "$BT" ]; then
+            echo "::error::Could not find Android build-tools with apksigner, aapt2, and zipalign under $SDK_ROOT"
+            exit 1
+          fi
+          echo "Using build-tools: $BT"
+
+          "$BT/zipalign" -c -p 4 "$APK"
+
+          APKSIGNER_OUT=$("$BT/apksigner" verify --verbose --print-certs "$APK")
+          printf '%s\n' "$APKSIGNER_OUT"
+          grep -qE '^Number of signers:[[:space:]]*1$' <<<"$APKSIGNER_OUT" \
+            || { echo "::error::Expected exactly 1 APK signer"; exit 1; }
+          grep -qE '^Verified using v2 scheme \(APK Signature Scheme v2\):[[:space:]]*true$' <<<"$APKSIGNER_OUT" \
+            || { echo "::error::APK is not verified with APK Signature Scheme v2"; exit 1; }
+          SIGNER_SHA256=$(printf '%s\n' "$APKSIGNER_OUT" | sed -n 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+          if [ "$SIGNER_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::APK signer SHA-256 ($SIGNER_SHA256) does not match pinned v1.4.7.2 fingerprint ($EXPECTED_CERT_SHA256)"
+            exit 1
+          fi
+
+          VER=$(node -p "JSON.parse(require('fs').readFileSync('frontend/package.json', 'utf8')).version")
+          GRADLE_CODE=$(node -p "const s=require('fs').readFileSync('frontend/android/app/build.gradle','utf8'); (s.match(/versionCode\s+(\d+)/)||[])[1]||''")
+
+          BADGING=$("$BT/aapt2" dump badging "$APK")
+          PKG_LINE=$(printf '%s\n' "$BADGING" | grep -m 1 '^package:' || true)
+          echo "$PKG_LINE"
+          grep -qF "name='${EXPECTED_APP_ID}'" <<<"$PKG_LINE" \
+            || { echo "::error::APK package name does not match ${EXPECTED_APP_ID}"; exit 1; }
+          grep -qF "versionCode='${GRADLE_CODE}'" <<<"$PKG_LINE" \
+            || { echo "::error::APK versionCode does not match ${GRADLE_CODE}"; exit 1; }
+          grep -qF "versionName='${VER}'" <<<"$PKG_LINE" \
+            || { echo "::error::APK versionName does not match ${VER}"; exit 1; }
+
+          PERMS=$("$BT/aapt2" dump permissions "$APK")
+          grep -qF "'android.permission.REQUEST_INSTALL_PACKAGES'" <<<"$PERMS" \
+            || { echo "::error::APK is missing REQUEST_INSTALL_PACKAGES (not the sideload flavor?)"; exit 1; }
+
+          INDEX_HTML=$(unzip -p "$APK" assets/public/index.html)
+          grep -qE '<meta[^>]*name="opengym-flavor"[^>]*content="mobile"' <<<"$INDEX_HTML" \
+            || { echo "::error::APK assets/public/index.html is missing opengym-flavor=mobile meta tag"; exit 1; }
+
+          echo "cert_sha256=$SIGNER_SHA256" >> "$GITHUB_OUTPUT"
+          echo "OK: APK alignment, v2 signature, pinned cert, badging, sideload permission, and mobile flavor verified"
+
+      - name: Stage APK and checksums
+        id: stage
+        run: |
+          set -euo pipefail
+
+          VER=$(node -p "JSON.parse(require('fs').readFileSync('frontend/package.json', 'utf8')).version")
+          GRADLE_CODE=$(node -p "const s=require('fs').readFileSync('frontend/android/app/build.gradle','utf8'); (s.match(/versionCode\s+(\d+)/)||[])[1]||''")
+          APK="frontend/android/app/build/outputs/apk/sideload/release/app-sideload-release.apk"
+          APK_NAME="openGym-${VER}.apk"
+          OUT="${RUNNER_TEMP}/release-out"
+
+          rm -rf "$OUT"
+          mkdir -p "$OUT"
+          cp "$APK" "${OUT}/${APK_NAME}"
+          (
+            cd "$OUT"
+            sha256sum "$APK_NAME" > "${APK_NAME}.sha256"
+            cp "${APK_NAME}.sha256" SHA256SUMS
+            sha256sum -c --strict "${APK_NAME}.sha256"
+            sha256sum -c --strict SHA256SUMS
+          )
+
+          APK_SHA256=$(awk '{print $1}' "${OUT}/${APK_NAME}.sha256")
+          APK_SIZE=$(stat -c %s "${OUT}/${APK_NAME}")
+          {
+            echo "ver=${VER}"
+            echo "version_code=${GRADLE_CODE}"
+            echo "apk_name=${APK_NAME}"
+            echo "apk_sha256=${APK_SHA256}"
+            echo "apk_size=${APK_SIZE}"
+            echo "out_dir=${OUT}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload dry-run artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: opengym-sideload-release-dryrun
+          path: ${{ steps.stage.outputs.out_dir }}
+          retention-days: 5
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VER: ${{ steps.stage.outputs.ver }}
+          OUT: ${{ steps.stage.outputs.out_dir }}
+          APK_NAME: ${{ steps.stage.outputs.apk_name }}
+        run: |
+          set -euo pipefail
+
+          RELEASES_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30")
+          PUBLISHED_EXISTS=$(printf '%s' "$RELEASES_JSON" | node -e "const r=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(r.some(x=>x.tag_name===process.env.TAG && !x.draft) ? 1 : 0)")
+          DRAFT_EXISTS=$(printf '%s' "$RELEASES_JSON" | node -e "const r=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(r.some(x=>x.tag_name===process.env.TAG && x.draft) ? 1 : 0)")
+
+          if [ "$PUBLISHED_EXISTS" = "1" ]; then
+            echo "::error::A published release for '$TAG' already exists; refusing to overwrite it"
+            exit 1
+          fi
+
+          if [ "$DRAFT_EXISTS" = "1" ]; then
+            echo "Reusing existing draft release for $TAG"
+          else
+            gh release create "$TAG" --draft --verify-tag --title "openGym ${VER}" --generate-notes
+          fi
+
+          gh release upload "$TAG" "${OUT}/${APK_NAME}" "${OUT}/${APK_NAME}.sha256" "${OUT}/SHA256SUMS" --clobber
+          node scripts/ci/release-assets-check.mjs "$TAG" --draft
+          gh release edit "$TAG" --draft=false --latest
+          # Re-run after publish: --draft skips the previous-release regression check
+          # (Date.parse(null || Date.now()) is NaN), and GITHUB_TOKEN publish does not
+          # auto-trigger release-assets.yml.
+          node scripts/ci/release-assets-check.mjs "$TAG"
+
+      - name: Summary
+        if: success()
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          VER: ${{ steps.stage.outputs.ver }}
+          VERSION_CODE: ${{ steps.stage.outputs.version_code }}
+          APK_NAME: ${{ steps.stage.outputs.apk_name }}
+          APK_SIZE: ${{ steps.stage.outputs.apk_size }}
+          APK_SHA256: ${{ steps.stage.outputs.apk_sha256 }}
+          CERT_SHA256: ${{ steps.verify_apk.outputs.cert_sha256 }}
+        run: |
+          set -euo pipefail
+          HUMAN_SIZE=$(numfmt --to=iec-i --suffix=B "$APK_SIZE")
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            MODE="Dry run (artifact only, no GitHub Release created)"
+          else
+            MODE="Published release: https://github.com/${REPO}/releases/tag/${REF_NAME}"
+          fi
+          {
+            echo "### Fork Android Release"
+            echo ""
+            echo "- **Mode:** ${MODE}"
+            echo "- **Ref:** \`${REF_NAME}\`"
+            echo "- **Version:** \`${VER}\` (\`versionCode ${VERSION_CODE}\`)"
+            echo "- **APK:** \`${APK_NAME}\` (${HUMAN_SIZE}, ${APK_SIZE} bytes)"
+            echo "- **APK SHA-256:** \`${APK_SHA256}\`"
+            echo "- **Cert SHA-256:** \`${CERT_SHA256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
