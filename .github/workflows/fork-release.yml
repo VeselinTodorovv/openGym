@@ -96,10 +96,25 @@ jobs:
             git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
               || { echo "::error::$TAG points at ${GITHUB_SHA::8}, which is not on origin/main"; exit 1; }
 
-            PUBLISHED_EXISTS=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" \
-              | TAG="$TAG" node -e "const r=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(r.filter(x=>x.tag_name===process.env.TAG && !x.draft).length)")
-            if [ "$PUBLISHED_EXISTS" != "0" ]; then
-              echo "::error::A published release for '$TAG' already exists; refusing to overwrite it"
+            RESP=$(curl -sS -w '\n%{http_code}' \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")
+            HTTP_STATUS="${RESP##*$'\n'}"
+            BODY="${RESP%$'\n'*}"
+            if [ "$HTTP_STATUS" = "404" ]; then
+              echo "OK: no published release exists for '$TAG' (HTTP 404)"
+            elif [ "$HTTP_STATUS" = "200" ]; then
+              IS_DRAFT=$(printf '%s' "$BODY" | node -e "const r=JSON.parse(require('fs').readFileSync(0,'utf8')); process.stdout.write(r && r.draft === true ? 'true' : 'false')")
+              if [ "$IS_DRAFT" = "true" ]; then
+                echo "OK: existing release for '$TAG' is a draft"
+              else
+                echo "::error::A published release for '$TAG' already exists; refusing to overwrite it"
+                exit 1
+              fi
+            else
+              echo "::error::Failed to check existing release for '$TAG' (HTTP ${HTTP_STATUS}): ${BODY}"
               exit 1
             fi
           fi
@@ -426,19 +441,25 @@ jobs:
         run: |
           set -euo pipefail
 
-          RELEASES_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30")
-          PUBLISHED_EXISTS=$(printf '%s' "$RELEASES_JSON" | node -e "const r=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(r.some(x=>x.tag_name===process.env.TAG && !x.draft) ? 1 : 0)")
-          DRAFT_EXISTS=$(printf '%s' "$RELEASES_JSON" | node -e "const r=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(r.some(x=>x.tag_name===process.env.TAG && x.draft) ? 1 : 0)")
+          RELEASES_JSON=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --slurp)
+          RELEASE_STATE=$(printf '%s' "$RELEASES_JSON" | node -e '
+            const pages = JSON.parse(require("fs").readFileSync(0, "utf8"))
+            const list = Array.isArray(pages) ? pages.flat() : []
+            const matches = list.filter(x => x && x.tag_name === process.env.TAG)
+            const state = matches.some(x => !x.draft) ? "published" : matches.some(x => x.draft) ? "draft" : "none"
+            process.stdout.write(state)
+          ')
 
-          if [ "$PUBLISHED_EXISTS" = "1" ]; then
+          if [ "$RELEASE_STATE" = "published" ]; then
             echo "::error::A published release for '$TAG' already exists; refusing to overwrite it"
             exit 1
-          fi
-
-          if [ "$DRAFT_EXISTS" = "1" ]; then
+          elif [ "$RELEASE_STATE" = "draft" ]; then
             echo "Reusing existing draft release for $TAG"
-          else
+          elif [ "$RELEASE_STATE" = "none" ]; then
             gh release create "$TAG" --draft --verify-tag --title "openGym ${VER}" --generate-notes
+          else
+            echo "::error::Unexpected release state '${RELEASE_STATE}' while checking '$TAG'"
+            exit 1
           fi
 
           gh release upload "$TAG" "${OUT}/${APK_NAME}" "${OUT}/${APK_NAME}.sha256" "${OUT}/SHA256SUMS" --clobber
