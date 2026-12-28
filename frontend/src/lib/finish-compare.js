@@ -82,11 +82,11 @@ export function finishCompare(st, w) {
     let next = null, nextHold = null
     const routine = entry.rid ? (st.routines || []).find(r => r.id === entry.rid) : null
     const canPlan = routine && !routine.excludeFromProgression && !entry.noProg && !w.noProg
-    const directCfg = canPlan ? (routine.ex || []).find(c => c?.id === entry.id) : null
-    const gymCfg = !directCfg && canPlan && entry.gymSwapFrom
+    const gymCfg = canPlan && entry.gymSwapFrom
       ? resolveRoutineSlots(st, routine, gymFor(st, w.gym?.id)).find(x => x.swappedFrom === entry.gymSwapFrom && x.cfg?.id === entry.id)?.cfg || null
       : null
-    const cfg = directCfg || gymCfg
+    const directCfg = !entry.gymSwapFrom && canPlan ? (routine.ex || []).find(c => c?.id === entry.id) : null
+    const cfg = gymCfg || directCfg
     const planSt = gymCfg && w.gym?.id != null && w.gym.id !== st.activeEquipId
       ? { ...gymView(st, w.gym.id), activeEquipId: w.gym.id }
       : st

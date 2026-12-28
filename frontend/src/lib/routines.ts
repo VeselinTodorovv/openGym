@@ -203,8 +203,8 @@ export function replaceSlotExercise(slot: Partial<RoutineSlot> | null | undefine
  */
 export function routineSlotIndex(routine: Routine | null | undefined, entries: (Entry | null | undefined)[] | null | undefined, idx: number): number {
   const entry = entries?.[idx]
-  if (!entry || !routine || !Array.isArray(routine.ex) || entry.rid !== routine.id) return -1
-  const twinsBefore = entries!.slice(0, idx).filter(e => e && e.rid === routine.id && e.id === entry.id).length
+  if (!entry || entry.gymSwapFrom || !routine || !Array.isArray(routine.ex) || entry.rid !== routine.id) return -1
+  const twinsBefore = entries!.slice(0, idx).filter(e => e && !e.gymSwapFrom && e.rid === routine.id && e.id === entry.id).length
   let seen = 0
   for (let i = 0; i < routine.ex.length; i++) {
     if (routine.ex[i]?.id === entry.id && seen++ === twinsBefore) return i
