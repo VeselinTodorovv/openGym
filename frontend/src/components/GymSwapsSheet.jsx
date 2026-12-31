@@ -220,11 +220,13 @@ export function GymSwapsSheet({ gymId, close }) {
         ? t("Don't swap (overrides {0})", displayName(S, globalSwaps[fromId]))
         : t("Don't swap"))
       : `→ ${displayName(S, toId)}`
+    const overridesGlobal = !!(editable && routineId && toId !== null && hasOwn(globalSwaps, fromId))
     return <div key={`${routineId || ''}:${fromId}`} className="item tap-host" style={{ gap: 10 }}>
       {editable ? <>
         <button type="button" className="grow item-open tap-main" onClick={() => pickTarget(fromId, toId, routineId)}>
           <span className="tt">{fromName}</span>
           <span className="ss">{sub}</span>
+          {overridesGlobal && <span className="ss dim" data-overrides-global="true">{t('Overrides All routines')}</span>}
         </button>
         <Icon name="chevronRight" className="chev" aria-hidden="true" />
       </> : (

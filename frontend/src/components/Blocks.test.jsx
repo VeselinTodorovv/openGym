@@ -119,8 +119,9 @@ describe('BlocksCard (Home)', () => {
     const card = host.querySelector('[data-blocks-card="active"]')
     expect(card).toBeTruthy()
     expect(card.textContent).toContain('Block 1')
-    expect(card.textContent).toContain('e1RM (RIR-adjusted)')
-    expect(card.textContent).toContain('pre-block · 2026-12-20')
+    expect(card.textContent.match(/e1RM \(RIR-adjusted\)/g)).toHaveLength(1)
+    expect(card.querySelector('.pbar')).toBeTruthy()
+    expect(card.querySelector('[data-target-metric="true"]').textContent).toMatch(/[\d.]+ \/ [\d.]+ kg/)
     expect(card.querySelector('[data-status="stalled"]').textContent).toBe('Stalled')
     expect(card.querySelector('[data-stall-delta="true"]').textContent).toBe('+1.0% over 4 sessions')
     const hint = card.querySelector('[data-stall-hint="true"]')
@@ -222,13 +223,139 @@ describe('BlocksCard (Home)', () => {
     act(() => root.render(<BlocksCard S={S3} today="2027-01-28" />))
     expect(evalBlock).toHaveBeenCalledTimes(2)
     expect(host.querySelector('[data-status="hit"]')).toBeTruthy()
-    expect(host.textContent).toContain('Hit: 120 kg × 5 @ RPE 9 · 2027-01-11')
+    expect(host.textContent).toContain('120 kg × 5 · RPE ≤ 9 · Hit 2027-01-11')
 
     const S4 = { ...S3, exUnit: { [BENCH]: { unit: 'lb', _ts: 1 } } }
     act(() => root.render(<BlocksCard S={S4} today="2027-01-28" />))
     expect(evalBlock).toHaveBeenCalledTimes(3)
     expect(host.textContent).toContain('lb × 5')
-    expect(host.textContent).toMatch(/e1RM \(RIR-adjusted\): [\d.]+ lb/)
+    expect(host.textContent.match(/e1RM \(RIR-adjusted\)/g)).toHaveLength(1)
+    expect(host.querySelector('[data-target-metric="true"]').textContent).toMatch(/[\d.]+ \/ [\d.]+ lb/)
+  })
+
+  it('suppresses "No data" and .pbar on upcoming blocks and shows target count + baseline -> target', () => {
+    const block = {
+      id: 'b-up',
+      name: 'Spring Block',
+      startDate: '2027-02-01',
+      endDate: '2027-04-25',
+      closedAt: null,
+      note: '',
+      targets: [
+        { id: 't1', exId: BENCH, targetW: 120, targetReps: 5, maxRpe: 9 },
+        { id: 't2', exId: SUPER_BENCH, targetW: 100, targetReps: 6, maxRpe: 9 },
+      ],
+    }
+    const S = {
+      ...clone(DEF),
+      workouts: [mkWorkout('pre', '2027-01-15', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }])],
+      forkBlocks: [block],
+    }
+    act(() => root.render(<BlocksCard S={S} today="2027-01-20" />))
+    const card = host.querySelector('[data-blocks-card="upcoming"]')
+    expect(card).toBeTruthy()
+    expect(card.textContent).toContain('2 targets · e1RM (RIR-adjusted)')
+    expect(card.textContent).not.toContain('0/2 hit')
+    expect(card.textContent).not.toContain('No data')
+    expect(card.querySelector('[data-status]')).toBeNull()
+    expect(card.querySelector('.pbar')).toBeNull()
+    const row1 = card.querySelector('[data-block-target="t1"]')
+    const row2 = card.querySelector('[data-block-target="t2"]')
+    expect(row1.querySelector('[data-upcoming-range="true"]').textContent).toMatch(/[\d.]+ → [\d.]+ kg/)
+    expect(row1.textContent).toContain('pre-block · 2027-01-15')
+    expect(row2.querySelector('[data-upcoming-range="true"]').textContent).toMatch(/^→ [\d.]+ kg$/)
+  })
+
+  it('falls back to baseline -> target (or -> target) when active block peak is null', () => {
+    const block = {
+      id: 'b-act',
+      ...BLOCK_1_DEFAULTS,
+      targets: [
+        { id: 't-base', exId: BENCH, targetW: 120, targetReps: 5, maxRpe: 9 },
+        { id: 't-none', exId: SUPER_BENCH, targetW: 100, targetReps: 6, maxRpe: 9 },
+      ],
+    }
+    const S = {
+      ...clone(DEF),
+      workouts: [mkWorkout('pre', '2026-12-20', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }])],
+      forkBlocks: [block],
+    }
+    act(() => root.render(<BlocksCard S={S} today="2027-01-10" />))
+    const baseMetric = host.querySelector('[data-block-target="t-base"] [data-target-metric="true"]').textContent
+    const noneMetric = host.querySelector('[data-block-target="t-none"] [data-target-metric="true"]').textContent
+    expect(baseMetric).toMatch(/^[\d.]+ → [\d.]+ kg$/)
+    expect(noneMetric).toMatch(/^→ [\d.]+ kg$/)
+  })
+
+  it('renders compact .tag gym badge on gym-specific targets only', () => {
+    const block = {
+      id: 'b-gym',
+      ...BLOCK_1_DEFAULTS,
+      targets: [
+        { id: 't-all', exId: BENCH, targetW: 100, targetReps: 5, maxRpe: 9 },
+        { id: 't-g1', exId: SUPER_BENCH, gymId: 'g1', targetW: 90, targetReps: 6, maxRpe: 9 },
+      ],
+    }
+    const S = {
+      ...clone(DEF),
+      equipProfiles: [{ id: 'g1', name: 'Big Gym' }],
+      workouts: [],
+      forkBlocks: [block],
+    }
+    act(() => root.render(<BlocksCard S={S} today="2027-01-10" />))
+    const badges = host.querySelectorAll('.tag[data-target-gym]')
+    expect(badges).toHaveLength(1)
+    expect(badges[0].getAttribute('data-target-gym')).toBe('g1')
+    expect(badges[0].textContent).toBe('Big Gym')
+  })
+
+  it('collapses >4 targets to 4, toggles Show all N / Show fewer, and prioritizes today resolved via active-gym swaps', () => {
+    const HACK = '0743'
+    const LEG_EXT = '1873'
+    const BB_CURL = '0031'
+    const block = {
+      id: 'b-many',
+      ...BLOCK_1_DEFAULTS,
+      targets: [
+        { id: 't1', exId: BENCH, targetW: 100, targetReps: 5, maxRpe: 9 },
+        { id: 't2', exId: SUPER_BENCH, targetW: 90, targetReps: 6, maxRpe: 9 },
+        { id: 't3', exId: TBAR, targetW: 80, targetReps: 8, maxRpe: 9 },
+        { id: 't4', exId: BB_CURL, targetW: 40, targetReps: 10, maxRpe: 9 },
+        { id: 't5', exId: HACK, targetW: 140, targetReps: 8, maxRpe: 9 },
+        { id: 't6', exId: LEG_EXT, targetW: 80, targetReps: 10, maxRpe: 9 },
+      ],
+    }
+    // Routine schedules HACK today, but active gym g2 swaps HACK -> LEG_EXT:
+    // LEG_EXT (t6) must be promoted into top 4; swapped-out HACK (t5) must NOT be prioritized.
+    const S = {
+      ...clone(DEF),
+      routines: [{ id: 'r-legs', name: 'LEGS', ex: [{ id: HACK, sets: 3, reps: 8 }] }],
+      dayPlan: { '2027-01-10': 'r-legs' },
+      equipProfiles: [
+        { id: 'g1', name: 'Main' },
+        { id: 'g2', name: 'Gym B', swaps: { [HACK]: LEG_EXT } },
+      ],
+      activeEquipId: 'g2',
+      workouts: [],
+      forkBlocks: [block],
+    }
+    act(() => root.render(<BlocksCard S={S} today="2027-01-10" />))
+    const initialIds = () => [...host.querySelectorAll('[data-block-target]')].map(el => el.getAttribute('data-block-target'))
+    expect(initialIds()).toEqual(['t6', 't1', 't2', 't3'])
+    const toggleBtn = host.querySelector('[data-blocks-toggle="true"]')
+    expect(toggleBtn.textContent).toBe('Show all 6')
+
+    act(() => toggleBtn.click())
+    expect(initialIds()).toEqual(['t6', 't1', 't2', 't3', 't4', 't5'])
+    expect(host.querySelector('[data-blocks-toggle="true"]').textContent).toBe('Show fewer')
+
+    act(() => host.querySelector('[data-blocks-toggle="true"]').click())
+    expect(initialIds()).toEqual(['t6', 't1', 't2', 't3'])
+
+    // evalBlock remains memoized across unrelated state updates
+    expect(evalBlock).toHaveBeenCalledTimes(1)
+    act(() => root.render(<BlocksCard S={{ ...S, restSec: 180 }} today="2027-01-10" />))
+    expect(evalBlock).toHaveBeenCalledTimes(1)
   })
 })
 
