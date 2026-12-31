@@ -1,14 +1,18 @@
 // Home card for fork-owned stateless Training Blocks & Lift Targets (`S.forkBlocks`).
 // Always renders: shows a compact "Start a training block" prompt when no block is active or
 // upcoming, and lazily imports `BlocksSheet.jsx` on tap so Home stays decoupled from `sheets.jsx`.
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { activeOrUpcomingBlock, blockLifecycle, blocksOf, evalBlock } from '../lib/blocks.js'
 import { EXIDX } from '../lib/exercises.ts'
 import { exerciseNameText, fmtDate, fmtNum, todayISO } from '../lib/format.ts'
 import { gymsOf, gymLabel } from '../lib/gym-inventory.ts'
+import { resolveRoutineSlots } from '../lib/gym-swaps.js'
+import { effectiveRoutines } from '../lib/history.ts'
 import { t } from '../lib/i18n.js'
 import CardHead from './CardHead.jsx'
 import { Button } from './ui.jsx'
+
+const COLLAPSE_LIMIT = 4
 
 const openBlocks = opts => import('./BlocksSheet.jsx').then(m => m.openBlocksSheet(opts))
 
@@ -32,13 +36,13 @@ export function statusLabel(status) {
 
 export function statusTint(status) {
   switch (status) {
-    case 'hit': return 'var(--green)'
+    case 'hit': return 'var(--green-ink)'
     case 'ready': return 'var(--teal)'
-    case 'low_exposure': return 'var(--orange, var(--amber, #d97706))'
-    case 'stalled': return 'var(--red)'
-    case 'behind': return 'var(--orange, var(--amber, #d97706))'
+    case 'low_exposure': return 'var(--orange-ink)'
+    case 'stalled': return 'var(--red-ink)'
+    case 'behind': return 'var(--orange-ink)'
     case 'on_pace': return 'var(--blue)'
-    default: return 'var(--dim)'
+    default: return 'var(--label-2)'
   }
 }
 
@@ -68,18 +72,8 @@ export function formatStallData(stallHint) {
   return [rpeHint, bwHint].filter(Boolean).join(' · ')
 }
 
-function formatHitSet(hit, unit) {
-  if (!hit) return ''
-  if (hit.sided) {
-    const l = `L ${fmtNum(hit.L.w)}×${hit.L.r}`
-    const r = `R ${fmtNum(hit.R.w)}×${hit.R.r}`
-    return `${l} / ${r} ${unit}`
-  }
-  const rpe = hit.rpe != null ? ` @ RPE ${fmtNum(hit.rpe)}` : ''
-  return `${fmtNum(hit.w)} ${unit} × ${hit.r}${rpe}`
-}
-
 export default function BlocksCard({ S, today = todayISO() }) {
+  const [expanded, setExpanded] = useState(false)
   const active = useMemo(
     () => activeOrUpcomingBlock(S, today),
     [S?.forkBlocks, today] // eslint-disable-line react-hooks/exhaustive-deps
@@ -93,6 +87,27 @@ export default function BlocksCard({ S, today = todayISO() }) {
     const activeCount = blocksOf(S).filter(b => blockLifecycle(b, today) === 'active').length
     return Math.max(0, activeCount - 1)
   }, [active, S?.forkBlocks, today]) // eslint-disable-line react-hooks/exhaustive-deps
+  const todayExIds = useMemo(() => {
+    const ids = new Set()
+    for (const r of effectiveRoutines(S, today)) {
+      if (!r || !Array.isArray(r.ex)) continue
+      for (const slot of resolveRoutineSlots(S, r)) {
+        if (slot?.cfg?.id) ids.add(slot.cfg.id)
+      }
+    }
+    return ids
+  }, [S?.routines, S?.week, S?.dayPlan, S?.queue, S?.rotation, S?.scheduleMode, S?.workouts, S?.equipProfiles, S?.activeEquipId, today]) // eslint-disable-line react-hooks/exhaustive-deps
+  const orderedTargets = useMemo(() => {
+    const list = ev?.targets || []
+    if (!list.length || !todayExIds.size) return list
+    const now = []
+    const later = []
+    for (const r of list) {
+      if (todayExIds.has(r.target.exId)) now.push(r)
+      else later.push(r)
+    }
+    return [...now, ...later]
+  }, [ev?.targets, todayExIds])
 
   if (!active) {
     return (
@@ -113,9 +128,18 @@ export default function BlocksCard({ S, today = todayISO() }) {
     const g = gyms.find(x => x.id === id)
     return g ? gymLabel(g) : id
   }
-  const lifecycleText = ev.lifecycle === 'upcoming' ? t('Upcoming') : t('Active')
+  const upcoming = ev.lifecycle === 'upcoming'
+  const lifecycleText = upcoming ? t('Upcoming') : t('Active')
   const pctElapsed = Math.round(ev.elapsed * 100)
   const dateSpan = `${fmtDate(active.startDate, true)} – ${fmtDate(active.endDate, true)}`
+  const headSub = ev.totalTargets > 0
+    ? upcoming
+      ? `${ev.totalTargets === 1 ? t('1 target') : t('{0} targets', ev.totalTargets)} · ${t('e1RM (RIR-adjusted)')}`
+      : `${ev.hitCount}/${ev.totalTargets} ${t('hit')} · ${t('e1RM (RIR-adjusted)')}`
+    : undefined
+  const visibleTargets = !expanded && orderedTargets.length > COLLAPSE_LIMIT
+    ? orderedTargets.slice(0, COLLAPSE_LIMIT)
+    : orderedTargets
 
   return (
     <div className="card blocks-home-card" data-blocks-card={ev.lifecycle}>
@@ -124,7 +148,7 @@ export default function BlocksCard({ S, today = todayISO() }) {
         tint="var(--blue)"
         eyebrow={`${lifecycleText} · ${dateSpan}${ev.lifecycle === 'active' ? ` · ${pctElapsed}%` : ''}${otherActiveCount > 0 ? ` · ${t('+{0} active', otherActiveCount)}` : ''}`}
         title={active.name}
-        sub={ev.totalTargets > 0 ? `${ev.hitCount}/${ev.totalTargets} ${t('hit')}` : undefined}
+        sub={headSub}
         open={{ onClick: () => openBlocks({ blockId: active.id }) }}
         action={<Button size="sm" onClick={() => openBlocks({ blockId: active.id })}>{t('Manage')}</Button>}
       />
@@ -135,59 +159,84 @@ export default function BlocksCard({ S, today = todayISO() }) {
           <Button size="sm" icon="plus" onClick={() => openBlocks({ blockId: active.id, addTarget: true })}>{t('Add target')}</Button>
         </div>
       ) : (
-        <div className="list" style={{ marginTop: 8 }}>
-          {ev.targets.map(r => {
-            const name = blockExerciseName(S, r.target.exId)
-            const tint = statusTint(r.status)
-            const pct = r.progress != null ? Math.round(r.progress * 100) : 0
-            const rpeCap = r.target.maxRpe != null ? ` · RPE ≤ ${fmtNum(r.target.maxRpe)}` : ''
-            const baseSrc = baselineSourceLabel(r.baseline.source)
-            const baseDate = r.baseline.d ? ` · ${r.baseline.d}` : ''
-            const stallDelta = r.status === 'stalled' ? formatStallDelta(r.stallHint) : ''
-            const stallData = formatStallData(r.stallHint)
+        <>
+          <div className="list" style={{ marginTop: 8 }}>
+            {visibleTargets.map(r => {
+              const name = blockExerciseName(S, r.target.exId)
+              const tint = statusTint(r.status)
+              const ratio = Math.min(1, Math.max(0, r.progress ?? 0))
+              const pct = Math.round(ratio * 100)
+              const rpeCap = r.target.maxRpe != null ? ` · RPE ≤ ${fmtNum(r.target.maxRpe)}` : ''
+              const baseSrc = baselineSourceLabel(r.baseline.source)
+              const baseDate = r.baseline.d ? ` · ${r.baseline.d}` : ''
+              const stallDelta = r.status === 'stalled' ? formatStallDelta(r.stallHint) : ''
+              const stallData = formatStallData(r.stallHint)
+              const rightMetric = upcoming
+                ? (r.baseline.e1rm != null && r.targetE1rm != null
+                  ? `${fmtNum(r.baseline.e1rm)} → ${fmtNum(r.targetE1rm)} ${r.unit}`
+                  : r.targetE1rm != null ? `→ ${fmtNum(r.targetE1rm)} ${r.unit}` : '')
+                : (r.bestBlockE1rm != null && r.targetE1rm != null
+                  ? `${fmtNum(r.bestBlockE1rm)} / ${fmtNum(r.targetE1rm)} ${r.unit}`
+                  : r.baseline.e1rm != null && r.targetE1rm != null
+                    ? `${fmtNum(r.baseline.e1rm)} → ${fmtNum(r.targetE1rm)} ${r.unit}`
+                    : r.targetE1rm != null ? `→ ${fmtNum(r.targetE1rm)} ${r.unit}` : '')
 
-            return (
-              <div key={r.target.id} className="lrow" data-block-target={r.target.id} style={{ flexDirection: 'column', alignItems: 'stretch', gap: 4, padding: '8px 0' }}>
-                <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
-                  <div className="tt" style={{ minWidth: 0 }}>
-                    {name}
-                    {r.target.gymId && <span className="dim small"> · {gymNameFor(r.target.gymId)}</span>}
+              return (
+                <div key={r.target.id} className="lrow" data-block-target={r.target.id} style={{ flexDirection: 'column', alignItems: 'stretch', gap: 5, padding: '8px 0' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
+                      <span className="tt" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>{name}</span>
+                      {r.target.gymId && (
+                        <span className="tag" data-target-gym={r.target.gymId} style={{ flexShrink: 0, maxWidth: '38%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {gymNameFor(r.target.gymId)}
+                        </span>
+                      )}
+                    </div>
+                    {upcoming ? (
+                      rightMetric && <span className="small muted" style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }} data-upcoming-range="true">{rightMetric}</span>
+                    ) : (
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'baseline', flexShrink: 0 }}>
+                        <span className="small" style={{ color: tint, fontWeight: 600 }} data-status={r.status}>
+                          {statusLabel(r.status)}
+                        </span>
+                        {stallDelta && <span className="small dim" data-stall-delta="true">{stallDelta}</span>}
+                      </div>
+                    )}
                   </div>
-                  <div className="row" style={{ gap: 6, alignItems: 'baseline', flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                    <span className="small" style={{ color: tint, fontWeight: 600 }} data-status={r.status}>
-                      {statusLabel(r.status)}
+
+                  {!upcoming && (
+                    <div className="pbar" style={{ height: 5 }} role="progressbar" aria-label={name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+                      <i style={{ '--p': ratio, background: tint }} />
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+                    <span className="small muted">
+                      {fmtNum(r.targetW)} {r.unit} × {r.target.targetReps}{rpeCap}
+                      {r.hit && <span style={{ color: 'var(--green-ink)' }}> · {t('Hit')} {r.hit.d}</span>}
                     </span>
-                    {stallDelta && <span className="small dim" data-stall-delta="true">{stallDelta}</span>}
+                    {upcoming ? (
+                      r.baseline.source !== 'none' && <span className="small dim" style={{ fontVariantNumeric: 'tabular-nums' }}>{baseSrc}{baseDate}</span>
+                    ) : (
+                      rightMetric && <span className="small dim" style={{ fontVariantNumeric: 'tabular-nums' }} data-target-metric="true">{rightMetric}</span>
+                    )}
                   </div>
+
+                  {r.status === 'stalled' && stallData && (
+                    <div className="small dim" data-stall-hint="true">{stallData}</div>
+                  )}
                 </div>
-
-                <div className="small muted">
-                  {t('Target')}: {fmtNum(r.targetW)} {r.unit} × {r.target.targetReps}{rpeCap}
-                  {r.targetE1rm != null && <> · {t('e1RM (RIR-adjusted)')}: {fmtNum(r.targetE1rm)} {r.unit}</>}
-                </div>
-
-                {r.hit && (
-                  <div className="small" style={{ color: 'var(--green)' }}>
-                    {t('Hit')}: {formatHitSet(r.hit, r.unit)} · {r.hit.d}
-                  </div>
-                )}
-
-                <div style={{ height: 4, borderRadius: 2, background: 'var(--line)', overflow: 'hidden', margin: '2px 0' }}>
-                  <div style={{ width: `${pct}%`, height: '100%', background: tint, transition: 'width .2s' }} />
-                </div>
-
-                <div className="small dim">
-                  {t('Baseline')} ({t('e1RM (RIR-adjusted)')}): {r.baseline.e1rm != null ? `${fmtNum(r.baseline.e1rm)} ${r.unit}` : '–'} ({baseSrc}{baseDate})
-                  {r.bestBlockE1rm != null && <> · {t('Peak')}: {fmtNum(r.bestBlockE1rm)} {r.unit}</>}
-                </div>
-
-                {r.status === 'stalled' && stallData && (
-                  <div className="small dim" data-stall-hint="true">{stallData}</div>
-                )}
-              </div>
-            )
-          })}
-        </div>
+              )
+            })}
+          </div>
+          {orderedTargets.length > COLLAPSE_LIMIT && (
+            <div style={{ display: 'flex', justifyContent: 'center', marginTop: 4 }}>
+              <Button size="sm" variant="ghost" className="dim" data-blocks-toggle="true" onClick={() => setExpanded(v => !v)}>
+                {expanded ? t('Show fewer') : t('Show all {0}', orderedTargets.length)}
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </div>
   )

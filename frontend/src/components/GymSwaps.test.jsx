@@ -1986,4 +1986,71 @@ describe('routineSwaps UI: GymSwapsSheet, GymPill, SaveGymSwapsSheet & commitAct
     click(findBtn(sheetsHost(), 'Continue'))
     expect(host.querySelector('[data-sheets] [data-update-routine]')).toBeNull()
   })
+
+  it('shows "Overrides All routines" only on editable routine-scoped replacement rows overriding a global swap', () => {
+    const rUpper = {
+      id: 'UPPER', name: 'UPPER',
+      ex: [
+        { id: HACK, sets: 3, reps: 8 },
+        { id: LEG_EXT, sets: 3, reps: 10 },
+        { id: BB_CURL, sets: 2, reps: 10 },
+      ],
+    }
+    seedState({
+      routines: [rUpper],
+      equipProfiles: [
+        { id: 'g1', name: 'Main' },
+        {
+          id: 'g2', name: 'Gym B',
+          swaps: { [HACK]: LEG_EXT, [BB_CURL]: EZ_CURL },
+          routineSwaps: {
+            UPPER: { [HACK]: ONE_LEG_EXT, [LEG_EXT]: EZ_CURL, [BB_CURL]: null },
+            'gone-rid': { [HACK]: ONE_LEG_EXT },
+          },
+        },
+      ],
+      activeEquipId: 'g2',
+    })
+    mount(<><GymSwapsSheet gymId="g2" close={() => {}} /><SheetHost /></>)
+
+    // In default All routines view: only the editable UPPER row for HACK (which overrides global HACK->LEG_EXT) shows the indicator
+    const badges = () => [...host.querySelectorAll('[data-overrides-global="true"]')]
+    expect(badges()).toHaveLength(1)
+    expect(badges()[0].textContent).toBe('Overrides All routines')
+    expect(badges()[0].closest('button')?.textContent.toLowerCase()).toContain('sled hack squat')
+
+    // Non-overriding UPPER row (LEG_EXT), suppression row (BB_CURL: null), global rows, and orphan row do not
+    const rowWithText = txt => [...host.querySelectorAll('.item')].find(el => el.textContent.toLowerCase().includes(txt))
+    expect(rowWithText('lever leg extension')?.querySelector('[data-overrides-global]')).toBeNull()
+    expect(rowWithText("don't swap")?.querySelector('[data-overrides-global]')).toBeNull()
+
+    // In routine-scoped view (UPPER), the indicator still appears on HACK only
+    click(findBtnInc(host, 'Scope'))
+    click(findBtn(sheetsHost(), 'UPPER'))
+    expect(badges()).toHaveLength(1)
+    expect(badges()[0].textContent).toBe('Overrides All routines')
+    expect(badges()[0].closest('button')?.textContent.toLowerCase()).toContain('sled hack squat')
+  })
+
+  it('positions GymPill above seasonal card overlays with extra bottom clearance in Christmas', () => {
+    const gyms = [{ id: 'g1', name: 'Main' }, { id: 'g2', name: 'Gym B' }]
+    seedState({ equipProfiles: gyms, activeEquipId: 'g1', seasonal: { christmas: 'off', halloween: 'off' } })
+    mount(<GymPill />)
+    const wrapOff = host.firstElementChild
+    expect(wrapOff.style.position).toBe('relative')
+    expect(wrapOff.style.zIndex).toBe('2')
+    expect(wrapOff.style.marginBottom).toBe('10px')
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 15, 12))
+    try {
+      act(() => seedState({ equipProfiles: gyms, activeEquipId: 'g1', seasonal: { christmas: 'on' } }))
+      const wrapXmas = host.firstElementChild
+      expect(wrapXmas.style.position).toBe('relative')
+      expect(wrapXmas.style.zIndex).toBe('2')
+      expect(wrapXmas.style.marginBottom).toBe('28px')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
