@@ -357,6 +357,42 @@ describe('BlocksCard (Home)', () => {
     act(() => root.render(<BlocksCard S={{ ...S, restSec: 180 }} today="2027-01-10" />))
     expect(evalBlock).toHaveBeenCalledTimes(1)
   })
+
+  it('scopes CardHead .tap-main overlay with tap-host on active and upcoming cards and keeps toggle button above it', () => {
+    const targets = [
+      { id: 't1', exId: BENCH, targetW: 100, targetReps: 5, maxRpe: 9 },
+      { id: 't2', exId: SUPER_BENCH, targetW: 90, targetReps: 6, maxRpe: 9 },
+      { id: 't3', exId: TBAR, targetW: 80, targetReps: 8, maxRpe: 9 },
+      { id: 't4', exId: '0031', targetW: 40, targetReps: 10, maxRpe: 9 },
+      { id: 't5', exId: '0743', targetW: 140, targetReps: 8, maxRpe: 9 },
+    ]
+    const activeBlock = { id: 'b-act', ...BLOCK_1_DEFAULTS, targets }
+    const upcomingBlock = { id: 'b-up', name: 'Next Block', startDate: '2027-02-01', endDate: '2027-04-25', closedAt: null, note: '', targets }
+
+    for (const [block, today, expected] of [
+      [activeBlock, '2027-01-10', 'active'],
+      [upcomingBlock, '2027-01-10', 'upcoming'],
+    ]) {
+      const S = { ...clone(DEF), workouts: [], forkBlocks: [block] }
+      act(() => root.render(<BlocksCard S={S} today={today} />))
+      const card = host.querySelector(`[data-blocks-card="${expected}"]`)
+      expect(card).toBeTruthy()
+      expect(card.classList.contains('tap-host')).toBe(true)
+      const main = card.querySelector('.tap-main')
+      expect(main).toBeTruthy()
+      expect(main.closest('.tap-host')).toBe(card)
+      const toggle = card.querySelector('button[data-blocks-toggle="true"]')
+      expect(toggle).toBeTruthy()
+      expect(toggle.classList.contains('tap-main')).toBe(false)
+      expect(toggle.closest('.tap-host')).toBe(card)
+      expect(toggle.style.width).toBe('100%')
+      expect(card.querySelectorAll('[data-block-target]')).toHaveLength(4)
+      act(() => toggle.click())
+      expect(card.querySelectorAll('[data-block-target]')).toHaveLength(5)
+      act(() => toggle.click())
+      expect(card.querySelectorAll('[data-block-target]')).toHaveLength(4)
+    }
+  })
 })
 
 describe('BlocksSheet & TargetEditor', () => {
