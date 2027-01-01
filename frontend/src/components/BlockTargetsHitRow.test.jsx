@@ -231,4 +231,89 @@ describe('BlockTargetsHitRow via real finishWorkoutNow flow', () => {
       "Set 1 on Back Squat wasn't rated, so it won't count toward the block."
     )
   })
+
+  it('respects target.routineId for hits and unrated exclusions in real finishWorkoutNow flow', () => {
+    seedState({
+      exShownName: { [BENCH]: 'Barbell Bench Press' },
+      forkBlocks: [mkBlock([mkTarget({ id: 't-push', routineId: 'r-push', maxRpe: 9 })])],
+      active: {
+        id: 'w-wrong-routine',
+        d: '2027-01-10',
+        start: Date.parse('2027-01-10T12:00:00Z'),
+        routineIds: ['r-upper'],
+        name: 'UPPER',
+        entries: [
+          {
+            id: BENCH,
+            rid: 'r-upper',
+            target: { id: BENCH, mode: 'reps', sets: 1, reps: 5, weight: 100 },
+            plan: { policy: 'off', kind: 'off' },
+            sets: [{ w: 100, r: 5, rpe: 9, done: true }],
+          },
+        ],
+      },
+    })
+    mount(<SheetHost />)
+
+    act(() => {
+      finishWorkoutNow({ end: Date.parse('2027-01-10T12:45:00Z') })
+    })
+    expect(host.querySelector('[data-block-targets-hit]')).toBeNull()
+    expect(host.querySelector('[data-block-unrated-exclusions]')).toBeNull()
+
+    // Now finish an unrated workout on the matching routine -> unrated notice fires
+    act(() => {
+      useStore.setState(s => ({
+        S: {
+          ...s.S,
+          active: {
+            id: 'w-right-unrated',
+            d: '2027-01-12',
+            start: Date.parse('2027-01-12T12:00:00Z'),
+            routineIds: ['r-push'],
+            name: 'PUSH',
+            entries: [
+              {
+                id: BENCH,
+                rid: 'r-push',
+                target: { id: BENCH, mode: 'reps', sets: 1, reps: 5, weight: 100 },
+                plan: { policy: 'off', kind: 'off' },
+                sets: [{ w: 100, r: 5, done: true }],
+              },
+            ],
+          },
+        },
+      }))
+      finishWorkoutNow({ end: Date.parse('2027-01-12T12:45:00Z') })
+    })
+    expect(host.querySelector('[data-block-targets-hit]')).toBeNull()
+    expect(host.querySelector('[data-block-unrated-target="t-push"]')).toBeTruthy()
+
+    // Now finish a rated hit on the matching routine -> hit fires
+    act(() => {
+      useStore.setState(s => ({
+        S: {
+          ...s.S,
+          active: {
+            id: 'w-right-hit',
+            d: '2027-01-14',
+            start: Date.parse('2027-01-14T12:00:00Z'),
+            routineIds: ['r-push'],
+            name: 'PUSH',
+            entries: [
+              {
+                id: BENCH,
+                rid: 'r-push',
+                target: { id: BENCH, mode: 'reps', sets: 1, reps: 5, weight: 100 },
+                plan: { policy: 'off', kind: 'off' },
+                sets: [{ w: 100, r: 5, rpe: 9, done: true }],
+              },
+            ],
+          },
+        },
+      }))
+      finishWorkoutNow({ end: Date.parse('2027-01-14T12:45:00Z') })
+    })
+    expect(host.querySelector('[data-block-hit-target="t-push"]')).toBeTruthy()
+  })
 })

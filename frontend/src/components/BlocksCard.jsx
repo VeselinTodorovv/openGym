@@ -46,6 +46,28 @@ export function statusTint(status) {
   }
 }
 
+export function bwPaceLabel(status) {
+  switch (status) {
+    case 'on_pace': return t('On pace')
+    case 'below': return t('Below pace')
+    case 'above': return t('Above pace')
+    default: return ''
+  }
+}
+
+export function bwPaceTint(status) {
+  switch (status) {
+    case 'on_pace': return 'var(--green-ink)'
+    case 'below':
+    case 'above': return 'var(--orange-ink)'
+    default: return 'var(--label-2)'
+  }
+}
+
+function signedBw(n) {
+  return `${n >= 0 ? '+' : ''}${fmtNum(n)}`
+}
+
 export function baselineSourceLabel(source) {
   switch (source) {
     case 'pre-block': return t('pre-block')
@@ -87,27 +109,36 @@ export default function BlocksCard({ S, today = todayISO() }) {
     const activeCount = blocksOf(S).filter(b => blockLifecycle(b, today) === 'active').length
     return Math.max(0, activeCount - 1)
   }, [active, S?.forkBlocks, today]) // eslint-disable-line react-hooks/exhaustive-deps
-  const todayExIds = useMemo(() => {
-    const ids = new Set()
+  const todaySchedule = useMemo(() => {
+    const allExIds = new Set()
+    const byRoutine = new Map()
     for (const r of effectiveRoutines(S, today)) {
       if (!r || !Array.isArray(r.ex)) continue
+      const rIds = byRoutine.get(r.id) || new Set()
       for (const slot of resolveRoutineSlots(S, r)) {
-        if (slot?.cfg?.id) ids.add(slot.cfg.id)
+        if (slot?.cfg?.id) {
+          allExIds.add(slot.cfg.id)
+          rIds.add(slot.cfg.id)
+        }
       }
+      if (r.id) byRoutine.set(r.id, rIds)
     }
-    return ids
+    return { allExIds, byRoutine }
   }, [S?.routines, S?.week, S?.dayPlan, S?.queue, S?.rotation, S?.scheduleMode, S?.workouts, S?.equipProfiles, S?.activeEquipId, today]) // eslint-disable-line react-hooks/exhaustive-deps
   const orderedTargets = useMemo(() => {
     const list = ev?.targets || []
-    if (!list.length || !todayExIds.size) return list
+    if (!list.length || !todaySchedule.allExIds.size) return list
     const now = []
     const later = []
     for (const r of list) {
-      if (todayExIds.has(r.target.exId)) now.push(r)
+      const isToday = r.target.routineId == null
+        ? todaySchedule.allExIds.has(r.target.exId)
+        : Boolean(todaySchedule.byRoutine.get(r.target.routineId)?.has(r.target.exId))
+      if (isToday) now.push(r)
       else later.push(r)
     }
     return [...now, ...later]
-  }, [ev?.targets, todayExIds])
+  }, [ev?.targets, todaySchedule])
 
   if (!active) {
     return (
@@ -128,7 +159,13 @@ export default function BlocksCard({ S, today = todayISO() }) {
     const g = gyms.find(x => x.id === id)
     return g ? gymLabel(g) : id
   }
+  const routines = Array.isArray(S?.routines) ? S.routines : []
+  const routineNameFor = id => {
+    const r = routines.find(x => x && x.id === id)
+    return r ? (r.name || t('Routine')) : t('Removed routine')
+  }
   const upcoming = ev.lifecycle === 'upcoming'
+  const showBwPace = !upcoming && ev.bwPace && (ev.bwPace.min != null || ev.bwPace.max != null) && (ev.bwPace.enough || ev.bwPace.delta != null)
   const lifecycleText = upcoming ? t('Upcoming') : t('Active')
   const pctElapsed = Math.round(ev.elapsed * 100)
   const dateSpan = `${fmtDate(active.startDate, true)} – ${fmtDate(active.endDate, true)}`
@@ -152,6 +189,21 @@ export default function BlocksCard({ S, today = todayISO() }) {
         open={{ onClick: () => openBlocks({ blockId: active.id }) }}
         action={<Button size="sm" onClick={() => openBlocks({ blockId: active.id })}>{t('Manage')}</Button>}
       />
+
+      {showBwPace && (
+        <div className="small muted" data-card-bw-pace="true" style={{ marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>
+          {ev.bwPace.enough ? (
+            <>
+              BW {signedBw(ev.bwPace.ratePerWeek)} {ev.bwPace.unit}/wk
+              {ev.bwPace.status && (
+                <span style={{ color: bwPaceTint(ev.bwPace.status), fontWeight: 600 }}> · {bwPaceLabel(ev.bwPace.status)}</span>
+              )}
+            </>
+          ) : (
+            <span className="dim">BW {signedBw(ev.bwPace.delta)} {ev.bwPace.unit}</span>
+          )}
+        </div>
+      )}
 
       {ev.targets.length === 0 ? (
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 6 }}>
@@ -187,8 +239,13 @@ export default function BlocksCard({ S, today = todayISO() }) {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
                       <span className="tt" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>{name}</span>
                       {r.target.gymId && (
-                        <span className="tag" data-target-gym={r.target.gymId} style={{ flexShrink: 0, maxWidth: '38%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <span className="tag" data-target-gym={r.target.gymId} style={{ flexShrink: 0, maxWidth: '30%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {gymNameFor(r.target.gymId)}
+                        </span>
+                      )}
+                      {r.target.routineId && (
+                        <span className="tag" data-target-routine={r.target.routineId} style={{ flexShrink: 0, maxWidth: '30%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {routineNameFor(r.target.routineId)}
                         </span>
                       )}
                     </div>
@@ -214,6 +271,9 @@ export default function BlocksCard({ S, today = todayISO() }) {
                     <span className="small muted">
                       {fmtNum(r.targetW)} {r.unit} × {r.target.targetReps}{rpeCap}
                       {r.hit && <span style={{ color: 'var(--green-ink)' }}> · {t('Hit')} {r.hit.d}</span>}
+                      {!upcoming && r.excludedUnratedCount > 0 && (
+                        <span className="dim" data-card-unrated={r.excludedUnratedCount}> · {t('{0} unrated', r.excludedUnratedCount)}</span>
+                      )}
                     </span>
                     {upcoming ? (
                       r.baseline.source !== 'none' && <span className="small dim" style={{ fontVariantNumeric: 'tabular-nums' }}>{baseSrc}{baseDate}</span>

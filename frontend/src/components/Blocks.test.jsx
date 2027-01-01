@@ -2,6 +2,8 @@
 import React, { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRoot } from 'react-dom/client'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { MemoryRouter } from 'react-router-dom'
 import { DEF, useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
@@ -875,6 +877,7 @@ describe('BlocksSheet & TargetEditor', () => {
     expect(close).toHaveBeenCalledTimes(1)
     expect(navSpy).toHaveBeenCalledWith('/stats?section=lifts')
     expect(useStatsPick.getState().id).toBe(SUPER_BENCH)
+    expect(useStatsPick.getState().metric).toBe('e1rm')
 
     act(() => root.render(
       <MemoryRouter initialEntries={['/stats?section=lifts']}>
@@ -1079,5 +1082,240 @@ describe('BlocksSheet & TargetEditor', () => {
       root.render(<BlocksSheet key="def-fallback" today="2027-01-15" close={vi.fn()} />)
     })
     expect(host.querySelector('.chip.on').textContent).toBe('Ended Block')
+  })
+})
+
+describe('Blocks v1.2 UI: routineId, BW pace, sparkline refs, recap/rollover, unrated cue, CSS tokens', () => {
+  it('supports routineId dropdown, (exId, gymId, routineId) uniqueness, and preserves deleted routine ID', () => {
+    const routines = [
+      { id: 'r-push', name: 'Push A', ex: [{ id: BENCH, sets: 3, reps: 5 }] },
+      { id: 'r-upper', name: 'Upper B', ex: [{ id: BENCH, sets: 3, reps: 5 }] },
+    ]
+    const gyms = [{ id: 'g1', name: 'Big Gym' }]
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [
+        { id: 't1', exId: BENCH, gymId: 'g1', routineId: 'r-push', targetW: 100, targetReps: 5, maxRpe: 9 },
+      ],
+    }
+    const S = { ...clone(DEF), routines, equipProfiles: gyms, workouts: [] }
+
+    // Same exId + gymId + different routineId IS allowed
+    const onSave = vi.fn()
+    useUI.getState().dismissToast()
+    act(() => root.render(
+      <TargetEditor key="r-add" S={S} block={block} today="2027-01-10" onSave={onSave} onCancel={vi.fn()} />
+    ))
+    act(() => host.querySelector('[data-pick-lift="true"]').click())
+    act(() => pickerHandler({ id: BENCH }))
+    setInputValue(host.querySelector('select[aria-label="Gym filter"]'), 'g1')
+    setInputValue(host.querySelector('select[aria-label="Routine filter"]'), 'r-push')
+    setInputValue(host.querySelector('input[aria-label="Total weight (kg)"]'), '105')
+    act(() => host.querySelector('[data-save-target="true"]').click())
+    expect(onSave).not.toHaveBeenCalled()
+    expect(useUI.getState().toastMsg).toBe('A target for this lift already exists in this block.')
+
+    setInputValue(host.querySelector('select[aria-label="Routine filter"]'), 'r-upper')
+    act(() => host.querySelector('[data-save-target="true"]').click())
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      exId: BENCH,
+      gymId: 'g1',
+      routineId: 'r-upper',
+      targetW: 105,
+    }))
+
+    // Editing a target whose routine was deleted preserves the deleted routineId option
+    const onSaveDel = vi.fn()
+    const deletedTarget = { id: 't-del', exId: BENCH, routineId: 'r-gone', targetW: 95, targetReps: 5, maxRpe: 9 }
+    act(() => root.render(
+      <TargetEditor key="r-del" S={S} block={{ ...block, targets: [deletedTarget] }} initialTarget={deletedTarget} today="2027-01-10" onSave={onSaveDel} onCancel={vi.fn()} />
+    ))
+    const rSelect = host.querySelector('select[aria-label="Routine filter"]')
+    expect(rSelect.value).toBe('r-gone')
+    expect([...rSelect.options].find(o => o.value === 'r-gone').textContent).toBe('Removed routine')
+    act(() => host.querySelector('[data-save-target="true"]').click())
+    expect(onSaveDel).toHaveBeenCalledWith(expect.objectContaining({ id: 't-del', routineId: 'r-gone' }))
+  })
+
+  it('renders routine tag, routine-aware today prioritization, quiet BW pace pill, and unrated cue on BlocksCard', () => {
+    const today = '2027-01-25'
+    const wd = new Date(`${today}T12:00:00`).getDay()
+    const routines = [
+      { id: 'r-today', name: 'Push Today', ex: [{ id: BENCH, sets: 3, reps: 5 }] },
+      { id: 'r-other', name: 'Upper Other', ex: [{ id: BENCH, sets: 3, reps: 5 }] },
+    ]
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      bwRateMin: 0.2,
+      bwRateMax: 0.4,
+      targets: [
+        { id: 't-other', exId: BENCH, routineId: 'r-other', targetW: 100, targetReps: 5, maxRpe: 9 },
+        { id: 't-today', exId: BENCH, routineId: 'r-today', targetW: 105, targetReps: 5, maxRpe: 9 },
+      ],
+    }
+    const S = {
+      ...clone(DEF),
+      routines,
+      week: { [wd]: ['r-today'] },
+      dayPlan: {},
+      bodyweight: [
+        { d: '2027-01-04', w: 80.0, t: 1 },
+        { d: '2027-01-10', w: 80.4, t: 2 },
+        { d: '2027-01-18', w: 80.8, t: 3 },
+        { d: '2027-01-24', w: 81.2, t: 4 },
+      ],
+      workouts: [
+        mkWorkout('w-u', '2027-01-12', BENCH, [{ w: 100, r: 5, done: true }], { entry: { rid: 'r-today' } }),
+      ],
+      forkBlocks: [block],
+    }
+    act(() => root.render(<BlocksCard S={S} today={today} />))
+
+    // t-today comes before t-other even though t-other is first in block.targets
+    const rows = [...host.querySelectorAll('[data-block-target]')].map(el => el.getAttribute('data-block-target'))
+    expect(rows).toEqual(['t-today', 't-other'])
+
+    // Routine tags rendered
+    expect(host.querySelector('[data-target-routine="r-today"]').textContent).toBe('Push Today')
+    expect(host.querySelector('[data-target-routine="r-other"]').textContent).toBe('Upper Other')
+
+    // BW pace pill shown (+0.4 kg/wk On pace)
+    const pace = host.querySelector('[data-card-bw-pace="true"]')
+    expect(pace).toBeTruthy()
+    expect(pace.textContent).toContain('+0.4 kg/wk')
+    expect(pace.textContent).toContain('On pace')
+
+    // Quiet unrated cue on t-today only
+    expect(host.querySelector('[data-block-target="t-today"] [data-card-unrated="1"]').textContent).toContain('1 unrated')
+    expect(host.querySelector('[data-block-target="t-other"] [data-card-unrated]')).toBeNull()
+
+    // Sparse weigh-ins (<3): shows raw delta with no status alarm
+    act(() => root.render(
+      <BlocksCard
+        S={{ ...S, bodyweight: [{ d: '2027-01-04', w: 80.0, t: 1 }, { d: '2027-01-20', w: 80.5, t: 2 }] }}
+        today={today}
+      />
+    ))
+    const sparse = host.querySelector('[data-card-bw-pace="true"]')
+    expect(sparse.textContent).toContain('+0.5 kg')
+    expect(sparse.textContent).not.toContain('Below pace')
+    expect(sparse.textContent).not.toContain('Above pace')
+  })
+
+  it('renders baseline/target dashed lines and hit highlight dot on TargetSparkline', () => {
+    const block = {
+      id: 'b1',
+      ...BLOCK_1_DEFAULTS,
+      targets: [{ id: 't1', exId: BENCH, targetW: 100, targetReps: 5, maxRpe: 9 }],
+    }
+    useStore.setState({
+      S: {
+        ...clone(DEF),
+        workouts: [
+          mkWorkout('pre', '2026-12-20', BENCH, [{ w: 90, r: 5, rpe: 9, done: true }]),
+          mkWorkout('w1', '2027-01-06', BENCH, [{ w: 95, r: 5, rpe: 9, done: true }]),
+          mkWorkout('w2', '2027-01-13', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+        ],
+        forkBlocks: [block],
+      },
+    })
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-20" close={vi.fn()} />))
+    const svg = host.querySelector('[data-target-sparkline="true"][data-points="2"]')
+    expect(svg).toBeTruthy()
+    expect(svg.querySelector('[data-sparkline-baseline="true"]')).toBeTruthy()
+    expect(svg.querySelector('[data-sparkline-target="true"]')).toBeTruthy()
+    expect(svg.querySelector('[data-sparkline-hit="true"]')).toBeTruthy()
+  })
+
+  it('validates BW pace min <= max in block form and supports recap + Start next block rollover', () => {
+    const routines = [{ id: 'r-push', name: 'Push', ex: [{ id: BENCH, sets: 3, reps: 5, inc: 2.5 }] }]
+    const gyms = [{ id: 'g1', name: 'Big Gym' }]
+    const ended = {
+      id: 'b1',
+      name: 'Block 1',
+      startDate: '2026-10-01',
+      endDate: '2026-12-23',
+      closedAt: '2026-12-23',
+      note: '',
+      bwRateMin: 0.2,
+      bwRateMax: 0.4,
+      targets: [
+        { id: 't1', exId: BENCH, gymId: 'g1', routineId: 'r-push', targetW: 100, targetReps: 5, maxRpe: 9, baselineOverride: { w: 90, r: 5, rpe: 9 } },
+      ],
+    }
+    useStore.setState({
+      S: {
+        ...clone(DEF),
+        routines,
+        equipProfiles: gyms,
+        bodyweight: [
+          { d: '2026-10-01', w: 80.0, t: 1 },
+          { d: '2026-10-15', w: 80.6, t: 2 },
+          { d: '2026-10-29', w: 81.2, t: 3 },
+        ],
+        workouts: [
+          mkWorkout('w1', '2026-10-10', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }], {
+            entry: { rid: 'r-push' },
+            workout: { gym: { id: 'g1', name: 'Big Gym' } },
+          }),
+        ],
+        forkBlocks: [ended],
+      },
+    })
+
+    act(() => root.render(<BlocksSheet blockId="b1" today="2027-01-05" close={vi.fn()} />))
+    const recap = host.querySelector('[data-block-recap="true"]')
+    expect(recap).toBeTruthy()
+    expect(recap.textContent).toContain('Block recap')
+    expect(recap.textContent).toContain('1/1 targets hit')
+    expect(recap.textContent).toContain('1 sessions')
+    expect(host.querySelector('[data-target-routine="r-push"]').textContent).toContain('Push')
+
+    // Click Start next block -> opens editable rollover form with bumped weight 102.5
+    act(() => host.querySelector('[data-rollover-block="true"]').click())
+    expect(host.querySelector('input[aria-label="Block name"]').value).toBe('Block 2')
+    const wInput = host.querySelector('[data-rollover-target="0025"] input[type="number"]')
+    expect(wInput.value).toBe('102.5')
+
+    // Inverted BW pace is rejected
+    useUI.getState().dismissToast()
+    setInputValue(host.querySelector('input[aria-label="Min (kg/wk)"]'), '0.8')
+    setInputValue(host.querySelector('input[aria-label="Max (kg/wk)"]'), '0.2')
+    act(() => host.querySelector('button[type="submit"]').click())
+    expect(blocksOf(useStore.getState().S)).toHaveLength(1)
+    expect(useUI.getState().toastMsg).toBe('Min BW pace must be less than or equal to max.')
+
+    // Fix BW pace and customize rolled-over target weight to 105
+    setInputValue(host.querySelector('input[aria-label="Min (kg/wk)"]'), '0.2')
+    setInputValue(host.querySelector('input[aria-label="Max (kg/wk)"]'), '0.4')
+    setInputValue(wInput, '105')
+    act(() => host.querySelector('button[type="submit"]').click())
+
+    const all = blocksOf(useStore.getState().S)
+    expect(all).toHaveLength(2)
+    const next = all[1]
+    expect(next).toMatchObject({ name: 'Block 2', startDate: '2027-01-05', bwRateMin: 0.2, bwRateMax: 0.4 })
+    expect(next.targets[0]).toMatchObject({
+      exId: BENCH,
+      gymId: 'g1',
+      routineId: 'r-push',
+      targetW: 105,
+      targetReps: 5,
+      maxRpe: 9,
+      baselineOverride: null,
+    })
+  })
+
+  it('uses only defined CSS variables in BlocksSheet.jsx and BlocksCard.jsx (no --line, --amber, --dim)', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8')
+    const defs = new Set([...css.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map(m => m[1]))
+    for (const rel of ['src/components/BlocksSheet.jsx', 'src/components/BlocksCard.jsx']) {
+      const src = readFileSync(resolve(process.cwd(), rel), 'utf8')
+      const used = [...new Set([...src.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)/g)].map(m => m[1]))]
+      for (const bad of ['--line', '--amber', '--dim']) expect(used, `${rel} uses ${bad}`).not.toContain(bad)
+      expect(used.filter(v => !defs.has(v)), `${rel} undefined vars`).toEqual([])
+    }
   })
 })
