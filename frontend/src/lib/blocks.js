@@ -16,8 +16,9 @@ import { todayISO, uid } from './format.ts'
 import { estimate1RM, oneRmRepsOf, WEIGHTED_REP_CAP } from './onerm.ts'
 import { rirOf } from './effort.ts'
 import { isSideSet, phaseForSet, modeForSet } from './workout-model.ts'
-import { entryExcluded, workoutAt, modeOf, isPerSide, sideReps } from './history.ts'
+import { entryExcluded, entryRoutineId, workoutAt, modeOf, isPerSide, sideReps } from './history.ts'
 import { isAssisted } from './exercises.ts'
+import { weightIncrement } from './progression.ts'
 import { exView, exUnitOf, profileUnit, shownWeight, storedWeight } from './ex-unit.js'
 import { currentDbLoad, entryAs } from './dumbbells.ts'
 import { entryContext, matchesContext, brandAt } from './gym-split.js'
@@ -44,6 +45,10 @@ export const BEHIND_MIN_SESSIONS = 3
 export const PACE_TOLERANCE = 0.10
 export const HIT_WEIGHT_TOLERANCE = 0.05
 export const BW_HINT_MAX_GAP_DAYS = 14
+export const BW_PACE_MAX_ABS = 5
+export const BW_PACE_MIN_WEIGHINS = 3
+export const BW_PACE_MIN_SPAN_DAYS = 14
+export const BW_PACE_MIN_CENTER_GAP_DAYS = 7
 export const MAX_BLOCK_WEIGHT = 10000
 export { WEIGHTED_REP_CAP, storedWeight }
 
@@ -55,10 +60,23 @@ const noonMs = iso => Date.parse(iso + 'T12:00:00Z')
 const round1 = n => {
   if (!Number.isFinite(n)) return null
   const r = Math.round(n * 10) / 10
-  return Number.isFinite(r) ? r : null
+  return Number.isFinite(r) ? r + 0 : null
+}
+const round2 = n => {
+  if (!Number.isFinite(n)) return null
+  const r = Math.round(n * 100) / 100
+  return Number.isFinite(r) ? r + 0 : null
 }
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 const minISO = (a, b) => (a <= b ? a : b)
+
+/** Sanitizes an optional weekly bodyweight pace bound (in profile unit/wk, clamped to [-5, 5]). */
+export function normBwRate(v) {
+  if (v == null || v === '') return null
+  const n = Number(v)
+  if (!Number.isFinite(n)) return null
+  return round2(clamp(n, -BW_PACE_MAX_ABS, BW_PACE_MAX_ABS))
+}
 
 /** True when `v` is a valid calendar ISO date string (`YYYY-MM-DD`). */
 export function isIsoDate(v) {
@@ -126,8 +144,9 @@ export function normTarget(raw) {
     maxRpe = rpe
   }
   const gymId = typeof raw.gymId === 'string' && raw.gymId.trim() ? raw.gymId.trim() : null
+  const routineId = typeof raw.routineId === 'string' && raw.routineId.trim() ? raw.routineId.trim() : null
   const baselineOverride = normBaselineOverride(raw.baselineOverride)
-  return { id, exId, gymId, targetW, targetReps, maxRpe, baselineOverride }
+  return { id, exId, gymId, routineId, targetW, targetReps, maxRpe, baselineOverride }
 }
 
 /** Sanitizes one block record; returns null if malformed. */
@@ -140,8 +159,13 @@ export function normBlock(raw) {
   const name = raw.name != null ? String(raw.name).trim() : ''
   const note = raw.note != null ? String(raw.note).trim() : ''
   const closedAt = normClosedDate(raw.closedAt)
+  let bwRateMin = normBwRate(raw.bwRateMin)
+  let bwRateMax = normBwRate(raw.bwRateMax)
+  if (bwRateMin != null && bwRateMax != null && bwRateMin > bwRateMax) {
+    [bwRateMin, bwRateMax] = [bwRateMax, bwRateMin]
+  }
   const targets = Array.isArray(raw.targets) ? raw.targets.map(normTarget).filter(Boolean) : []
-  return { id, name, startDate: raw.startDate, endDate: raw.endDate, closedAt, note, targets }
+  return { id, name, startDate: raw.startDate, endDate: raw.endDate, closedAt, note, bwRateMin, bwRateMax, targets }
 }
 
 /** Returns all valid training blocks from `S.forkBlocks` (never throws on malformed input). */
@@ -183,6 +207,8 @@ export function addBlock(S, input = {}) {
     endDate: input.endDate ?? BLOCK_1_DEFAULTS.endDate,
     closedAt: input.closedAt ?? null,
     note: input.note != null ? String(input.note).trim() : '',
+    bwRateMin: input.bwRateMin ?? null,
+    bwRateMax: input.bwRateMax ?? null,
     targets: Array.isArray(input.targets) ? input.targets.map(normTarget).filter(Boolean) : [],
   }
   const clean = normBlock(draft)
@@ -203,6 +229,8 @@ export function updateBlock(S, blockId, patch = {}) {
     ...(patch.endDate !== undefined ? { endDate: patch.endDate } : {}),
     ...(patch.note !== undefined ? { note: patch.note } : {}),
     ...(patch.closedAt !== undefined ? { closedAt: patch.closedAt } : {}),
+    ...(patch.bwRateMin !== undefined ? { bwRateMin: patch.bwRateMin } : {}),
+    ...(patch.bwRateMax !== undefined ? { bwRateMax: patch.bwRateMax } : {}),
   }
   const clean = normBlock(merged)
   if (!clean) return null
@@ -456,6 +484,7 @@ export function evalTarget(S, rawBlock, rawTarget, today = todayISO()) {
       if (entryExcluded(w, e)) continue
       if (isAssisted(e.id) || e.target?.assisted === true) continue
       if (targetCtx && !matchesContext(entryContext(w, e), targetCtx)) continue
+      if (target.routineId != null && entryRoutineId(w, e) !== target.routineId) continue
       const en = entryAs(e, dbMode)
       if (modeOf(en.target || en) !== 'reps') continue
       const bwLoad = calisthenics ? rptBodyLoadFor(V, target.exId, w) : 0
@@ -610,7 +639,7 @@ export function evalTarget(S, rawBlock, rawTarget, today = todayISO()) {
     bestBlockE1rm,
     e1rmSeries: inBlock
       .filter(o => o.e1rm != null)
-      .map(o => ({ d: o.d, t: o.t, e1rm: o.e1rm, isHit: o.isHit === true })),
+      .map(o => ({ workoutId: o.workoutId, d: o.d, t: o.t, e1rm: o.e1rm, isHit: o.isHit === true })),
     progress,
     hit,
     status,
@@ -621,6 +650,66 @@ export function evalTarget(S, rawBlock, rawTarget, today = todayISO()) {
     elapsedDays,
     stallHint,
   }
+}
+
+/**
+ * Stateless rolling 7-day average bodyweight pace across `[block.startDate, evalAsOf(block, today)]`.
+ * Requires >= 3 weigh-ins spanning >= 14 days with >= 7 days between the start and end window
+ * mean dates before computing `ratePerWeek` or firing `below` / `above` / `on_pace` statuses.
+ */
+export function evalBlockBwPace(S, rawBlock, today = todayISO()) {
+  const block = normBlock(rawBlock)
+  if (!block) return null
+  const unit = profileUnit(S)
+  const min = block.bwRateMin
+  const max = block.bwRateMax
+  if (blockLifecycle(block, today) === 'upcoming') {
+    return { enough: false, count: 0, spanDays: 0, startAvg: null, endAvg: null, delta: null, ratePerWeek: null, status: null, unit, min, max }
+  }
+  const asOf = evalAsOf(block, today)
+  const byDay = new Map()
+  for (const b of Array.isArray(S?.bodyweight) ? S.bodyweight : []) {
+    if (!b || !isIsoDate(b.d)) continue
+    const w = Number(b.w)
+    if (!Number.isFinite(w) || !(w > 0)) continue
+    if (b.d < block.startDate || b.d > asOf) continue
+    byDay.set(b.d, w)
+  }
+  const pts = [...byDay.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([d, w]) => ({ d, w }))
+  const count = pts.length
+  const spanDays = count >= 2 ? dayDiff(pts[0].d, pts[count - 1].d) : 0
+  const rawDelta = count >= 2 ? round1(pts[count - 1].w - pts[0].w) : null
+  if (count < BW_PACE_MIN_WEIGHINS || spanDays < BW_PACE_MIN_SPAN_DAYS) {
+    return { enough: false, count, spanDays, startAvg: null, endAvg: null, delta: rawDelta, ratePerWeek: null, status: null, unit, min, max }
+  }
+  const startWinEnd = shiftDays(pts[0].d, 6)
+  const endWinStart = shiftDays(pts[count - 1].d, -6)
+  const startPts = pts.filter(p => p.d <= startWinEnd)
+  const endPts = pts.filter(p => p.d >= endWinStart)
+  const tStart = startPts.reduce((sum, p) => sum + dayDiff(pts[0].d, p.d), 0) / startPts.length
+  const tEnd = endPts.reduce((sum, p) => sum + dayDiff(pts[0].d, p.d), 0) / endPts.length
+  const centerGap = tEnd - tStart
+  if (!(centerGap >= BW_PACE_MIN_CENTER_GAP_DAYS - EPS)) {
+    return { enough: false, count, spanDays, startAvg: null, endAvg: null, delta: rawDelta, ratePerWeek: null, status: null, unit, min, max }
+  }
+  const startAvgRaw = startPts.reduce((sum, p) => sum + p.w, 0) / startPts.length
+  const endAvgRaw = endPts.reduce((sum, p) => sum + p.w, 0) / endPts.length
+  const startAvg = round2(startAvgRaw)
+  const endAvg = round2(endAvgRaw)
+  const delta = round1(endAvgRaw - startAvgRaw)
+  const ratePerWeek = round2(((endAvgRaw - startAvgRaw) / centerGap) * 7)
+  if (startAvg == null || endAvg == null || delta == null || ratePerWeek == null) {
+    return { enough: false, count, spanDays, startAvg: null, endAvg: null, delta: rawDelta, ratePerWeek: null, status: null, unit, min, max }
+  }
+  let status = null
+  if (min != null || max != null) {
+    if (min != null && ratePerWeek < min - EPS) status = 'below'
+    else if (max != null && ratePerWeek > max + EPS) status = 'above'
+    else status = 'on_pace'
+  }
+  return { enough: true, count, spanDays, startAvg, endAvg, delta, ratePerWeek, status, unit, min, max }
 }
 
 /** Evaluates a block and all its targets as of `today`. */
@@ -641,6 +730,7 @@ export function evalBlock(S, rawBlock, today = todayISO()) {
     else if (r.status === 'ready') readyCount++
     else if (r.status === 'stalled') stalledCount++
   }
+  const bwPace = evalBlockBwPace(S, block, today)
   return {
     block,
     lifecycle,
@@ -653,6 +743,102 @@ export function evalBlock(S, rawBlock, today = todayISO()) {
     readyCount,
     stalledCount,
     totalTargets: targets.length,
+    bwPace,
+  }
+}
+
+/** Computes a completion recap for a block (targets hit/missed, sessions, per-lift e1RM % delta, BW pace). */
+export function evalBlockRecap(S, rawBlock, today = todayISO()) {
+  const ev = evalBlock(S, rawBlock, today)
+  if (!ev) return null
+  const { block, lifecycle, effectiveEnd: effEnd, hitCount, totalTargets, targets, bwPace } = ev
+  const asOf = evalAsOf(block, today)
+  const allWorkouts = new Set()
+  const list = Array.isArray(S?.workouts) ? S.workouts : []
+  for (let i = 0; i < list.length; i++) {
+    const w = list[i]
+    if (!w || !isIsoDate(w.d)) continue
+    if (w.d < block.startDate || w.d > effEnd || w.d > asOf) continue
+    allWorkouts.add(w.id != null ? String(w.id) : `${w.d}#${i}`)
+  }
+  const qualWorkouts = new Set()
+  const lifts = targets.map(r => {
+    for (const p of r.e1rmSeries || []) {
+      qualWorkouts.add(p.workoutId != null ? String(p.workoutId) : p.d)
+    }
+    const e1rmDeltaPct = r.baseline.e1rm > 0 && r.bestBlockE1rm != null
+      ? round1(((r.bestBlockE1rm - r.baseline.e1rm) / r.baseline.e1rm) * 100)
+      : null
+    return {
+      target: r.target,
+      unit: r.unit,
+      status: r.status,
+      hit: r.hit,
+      baselineE1rm: r.baseline.e1rm,
+      bestBlockE1rm: r.bestBlockE1rm,
+      targetE1rm: r.targetE1rm,
+      e1rmDeltaPct,
+      sessionsCount: r.sessionsCount,
+    }
+  })
+  return {
+    block,
+    lifecycle,
+    effectiveEnd: effEnd,
+    hitCount,
+    missedCount: totalTargets - hitCount,
+    totalTargets,
+    totalWorkouts: allWorkouts.size,
+    qualifyingWorkouts: qualWorkouts.size,
+    lifts,
+    bwPace,
+  }
+}
+
+/** Builds an editable next-block draft from an evaluated (or raw) block, bumping hit targets by weightIncrement. */
+export function buildRolloverDraft(S, evaluated, today = todayISO()) {
+  const ev = evaluated?.block && Array.isArray(evaluated?.targets)
+    ? evaluated
+    : evalBlock(S, evaluated, today)
+  if (!ev) return null
+  const trimmed = String(ev.block.name || '').trim()
+  const m = /^(.*?)(\d+)$/.exec(trimmed)
+  const name = m ? `${m[1]}${Number(m[2]) + 1}` : (trimmed ? `${trimmed} (next)` : 'Block 2')
+  const dur = Math.max(0, dayDiff(ev.block.startDate, ev.block.endDate))
+  const effEnd = ev.effectiveEnd || effectiveEnd(ev.block)
+  const startDate = effEnd >= today ? shiftDays(effEnd, 1) : today
+  const endDate = shiftDays(startDate, dur)
+  const routines = Array.isArray(S?.routines) ? S.routines : []
+  const targets = ev.targets.map(r => {
+    const unit = exUnitOf(S, r.target.exId)
+    const dispW = shownWeight(S, r.target.exId, r.target.targetW)
+    const routineSlot = r.target.routineId
+      ? routines.find(x => x && x.id === r.target.routineId)?.ex?.find(x => x && x.id === r.target.exId) || null
+      : null
+    const step = weightIncrement({ ...(routineSlot || {}), id: r.target.exId }, unit)
+    const bumped = r.status === 'hit'
+    const nextTargetW = bumped
+      ? storedWeight(S, r.target.exId, Math.min(MAX_BLOCK_WEIGHT, round2(dispW + step)))
+      : r.target.targetW
+    return {
+      id: uid(),
+      exId: r.target.exId,
+      gymId: r.target.gymId,
+      routineId: r.target.routineId,
+      targetW: nextTargetW,
+      targetReps: r.target.targetReps,
+      maxRpe: r.target.maxRpe,
+      baselineOverride: null,
+    }
+  })
+  return {
+    name,
+    startDate,
+    endDate,
+    note: '',
+    bwRateMin: ev.block.bwRateMin,
+    bwRateMax: ev.block.bwRateMax,
+    targets,
   }
 }
 
@@ -670,7 +856,7 @@ export function activeOrUpcomingBlock(S, today = todayISO()) {
 }
 
 /** Returns up to `limit` most-recent rated top-set RPEs for `exId` (newest first). */
-export function recentTopSetRpes(S, exId, { gymId = null, limit = 3 } = {}) {
+export function recentTopSetRpes(S, exId, { gymId = null, routineId = null, limit = 3 } = {}) {
   if (!exId || !(limit > 0)) return []
   const V = exView(S, exId)
   const dbMode = currentDbLoad(V, exId)
@@ -693,6 +879,7 @@ export function recentTopSetRpes(S, exId, { gymId = null, limit = 3 } = {}) {
       if (entryExcluded(w, e)) continue
       if (isAssisted(e.id) || e.target?.assisted === true) continue
       if (targetCtx && !matchesContext(entryContext(w, e), targetCtx)) continue
+      if (routineId != null && entryRoutineId(w, e) !== routineId) continue
       const en = entryAs(e, dbMode)
       if (modeOf(en.target || en) !== 'reps') continue
       const top = selectTopWorkSet(en)
@@ -759,6 +946,7 @@ export function workoutBlockUnratedExclusions(S, w) {
         if (entryExcluded(w, e)) continue
         if (isAssisted(e.id) || e.target?.assisted === true) continue
         if (targetCtx && !matchesContext(entryContext(w, e), targetCtx)) continue
+        if (target.routineId != null && entryRoutineId(w, e) !== target.routineId) continue
         const en = entryAs(e, dbMode)
         if (modeOf(en.target || en) !== 'reps') continue
         const top = selectTopWorkSet(en)

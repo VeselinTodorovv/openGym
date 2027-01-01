@@ -181,8 +181,11 @@ export function convertStateUnit(S, to) {
   if (Array.isArray(S.routines)) out.routines = S.routines.map(r => ({ ...r, ex: (r.ex || []).map(convTarget) }))
   if (Array.isArray(S.workouts)) out.workouts = S.workouts.map(convSession)
   if (S.active) out.active = convSession(S.active)
-  if (Array.isArray(S.forkBlocks)) out.forkBlocks = S.forkBlocks.map(b => (b && Array.isArray(b.targets)
-    ? { ...b, targets: b.targets.map(t => (!t || typeof t !== 'object' ? t : { ...t, ...(t.targetW != null ? { targetW: convOf(t.exId)(t.targetW) } : {}), ...(t.baselineOverride != null ? { baselineOverride: typeof t.baselineOverride === 'object' ? (t.baselineOverride.w != null ? { ...t.baselineOverride, w: convOf(t.exId)(t.baselineOverride.w) } : t.baselineOverride) : convOf(t.exId)(t.baselineOverride) } : {}) })) }
+  const convRate = v => (v != null && v !== '' && Number.isFinite(Number(v)) ? Math.round((to === 'lb' ? Number(v) * LB_PER_KG : Number(v) / LB_PER_KG) * 100) / 100 + 0 : v)
+  if (Array.isArray(S.forkBlocks)) out.forkBlocks = S.forkBlocks.map(b => (b && typeof b === 'object'
+    ? { ...b, ...(b.bwRateMin != null ? { bwRateMin: convRate(b.bwRateMin) } : {}), ...(b.bwRateMax != null ? { bwRateMax: convRate(b.bwRateMax) } : {}), ...(Array.isArray(b.targets)
+      ? { targets: b.targets.map(t => (!t || typeof t !== 'object' ? t : { ...t, ...(t.targetW != null ? { targetW: convOf(t.exId)(t.targetW) } : {}), ...(t.baselineOverride != null ? { baselineOverride: typeof t.baselineOverride === 'object' ? (t.baselineOverride.w != null ? { ...t.baselineOverride, w: convOf(t.exId)(t.baselineOverride.w) } : t.baselineOverride) : convOf(t.exId)(t.baselineOverride) } : {}) })) }
+      : {}) }
     : b))
   return out
 }

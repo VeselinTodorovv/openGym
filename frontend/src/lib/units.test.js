@@ -174,3 +174,25 @@ describe('convertStateUnit and a training max', () => {
     expect(convertStateUnit(plain, 'lb').routines[0].ex[0]).toEqual({ id: '0025', sets: 3, reps: 5, weight: 132.5 })
   })
 })
+
+describe('convertStateUnit and forkBlocks BW pace bounds', () => {
+  it('converts bwRateMin/bwRateMax to 2 decimals with round-trip and preserves null', () => {
+    const S = {
+      unit: 'kg',
+      forkBlocks: [
+        { id: 'b1', name: 'Bulk', bwRateMin: 0.25, bwRateMax: 0.5, targets: [] },
+        { id: 'b2', name: 'Cut', bwRateMin: -0.6, bwRateMax: -0.3, targets: [] },
+        { id: 'b3', name: 'None', bwRateMin: null, bwRateMax: null, targets: [] },
+      ],
+    }
+    const lb = convertStateUnit(S, 'lb')
+    expect(lb.forkBlocks[0]).toMatchObject({ bwRateMin: 0.55, bwRateMax: 1.1 })
+    expect(lb.forkBlocks[1]).toMatchObject({ bwRateMin: -1.32, bwRateMax: -0.66 })
+    expect(lb.forkBlocks[2]).toMatchObject({ bwRateMin: null, bwRateMax: null })
+
+    const back = convertStateUnit(lb, 'kg')
+    expect(back.forkBlocks[0]).toMatchObject({ bwRateMin: 0.25, bwRateMax: 0.5 })
+    expect(back.forkBlocks[1]).toMatchObject({ bwRateMin: -0.6, bwRateMax: -0.3 })
+    expect(back.forkBlocks[2]).toMatchObject({ bwRateMin: null, bwRateMax: null })
+  })
+})

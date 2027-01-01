@@ -14,14 +14,20 @@ import {
   elapsedFraction,
   evalTarget,
   evalBlock,
+  evalBlockBwPace,
+  evalBlockRecap,
+  buildRolloverDraft,
   activeOrUpcomingBlock,
   workoutBlockHits,
   workoutBlockUnratedExclusions,
   recentTopSetRpes,
   baselineOverrideE1rm,
+  normBlock,
   normTarget,
+  normBwRate,
   normBaselineOverride,
   MAX_BLOCK_WEIGHT,
+  BW_PACE_MAX_ABS,
 } from './blocks.js'
 import { estimate1RM } from './onerm.ts'
 import { storedWeight, shownWeight } from './ex-unit.js'
@@ -830,6 +836,7 @@ describe('malformed S.forkBlocks tolerance, CRUD, workoutBlockHits, and backup r
     const res1 = evalTarget(s1, b, t, '2027-01-20')
     expect(res1.e1rmSeries).toEqual([
       {
+        workoutId: 'w1',
         d: '2027-01-06',
         t: Date.parse('2027-01-06T12:00:00Z'),
         e1rm: estimate1RM(95, 5, 'weighted', 1.5),
@@ -846,9 +853,9 @@ describe('malformed S.forkBlocks tolerance, CRUD, workoutBlockHits, and backup r
     })
     const resMulti = evalTarget(sMulti, b, t, '2027-01-25')
     expect(resMulti.e1rmSeries).toEqual([
-      { d: '2027-01-06', t: Date.parse('2027-01-06T12:00:00Z'), e1rm: estimate1RM(95, 5, 'weighted', 1.5), isHit: false },
-      { d: '2027-01-13', t: Date.parse('2027-01-13T12:00:00Z'), e1rm: estimate1RM(100, 5, 'weighted', 1), isHit: false },
-      { d: '2027-01-20', t: Date.parse('2027-01-20T12:00:00Z'), e1rm: estimate1RM(110, 5, 'weighted', 1), isHit: true },
+      { workoutId: 'w1', d: '2027-01-06', t: Date.parse('2027-01-06T12:00:00Z'), e1rm: estimate1RM(95, 5, 'weighted', 1.5), isHit: false },
+      { workoutId: 'w2', d: '2027-01-13', t: Date.parse('2027-01-13T12:00:00Z'), e1rm: estimate1RM(100, 5, 'weighted', 1), isHit: false },
+      { workoutId: 'w3', d: '2027-01-20', t: Date.parse('2027-01-20T12:00:00Z'), e1rm: estimate1RM(110, 5, 'weighted', 1), isHit: true },
     ])
   })
 
@@ -923,5 +930,272 @@ describe('malformed S.forkBlocks tolerance, CRUD, workoutBlockHits, and backup r
     const res = evalTarget(stallS, mkBlock1([stallTarget]), stallTarget, '2027-01-28')
     expect(res.status).toBe('stalled')
     expect(res.stallHint.bw).toBeNull()
+  })
+})
+
+describe('per-target routineId anchor filtering', () => {
+  it('normalizes routineId to trimmed string or null', () => {
+    expect(normTarget(mkTarget()).routineId).toBeNull()
+    expect(normTarget(mkTarget({ routineId: '   ' })).routineId).toBeNull()
+    expect(normTarget(mkTarget({ routineId: ' r-push ' })).routineId).toBe('r-push')
+  })
+
+  it('filters evalTarget, recentTopSetRpes, workoutBlockHits, and workoutBlockUnratedExclusions by routineId and composes AND with gymId', () => {
+    const tPush = mkTarget({ id: 't-push', exId: BENCH, routineId: 'r-push', gymId: 'g1', targetW: 100, targetReps: 5, maxRpe: 9 })
+    const tAny = mkTarget({ id: 't-any', exId: BENCH, routineId: null, targetW: 100, targetReps: 5, maxRpe: 9 })
+    const wWrongRoutine = mkWorkout('w1', '2027-01-06', BENCH, [{ w: 120, r: 5, rpe: 8, done: true }], {
+      entry: { rid: 'r-upper' },
+      workout: { routineIds: ['r-upper'], gym: { id: 'g1', name: 'Gym 1' } },
+    })
+    const wWrongGym = mkWorkout('w2', '2027-01-08', BENCH, [{ w: 120, r: 5, rpe: 8.5, done: true }], {
+      entry: { rid: 'r-push' },
+      workout: { routineIds: ['r-push'], gym: { id: 'g2', name: 'Gym 2' } },
+    })
+    // Freestyle sibling entry (no rid) in a workout where another entry has rid -> must NOT match r-push
+    const wFreestyleSibling = {
+      id: 'w3',
+      d: '2027-01-09',
+      start: Date.parse('2027-01-09T12:00:00Z'),
+      end: Date.parse('2027-01-09T13:00:00Z'),
+      routineIds: ['r-push'],
+      gym: { id: 'g1', name: 'Gym 1' },
+      entries: [
+        { id: SQUAT, rid: 'r-push', target: { mode: 'reps' }, sets: [{ w: 100, r: 5, rpe: 8, done: true }] },
+        { id: BENCH, target: { mode: 'reps' }, sets: [{ w: 120, r: 5, rpe: 8, done: true }] },
+      ],
+    }
+    // Legacy workout without per-entry rid uses workout.routineId
+    const wLegacy = mkWorkout('w4', '2027-01-10', BENCH, [{ w: 95, r: 5, rpe: 7.5, done: true }], {
+      workout: { routineId: 'r-push', gym: { id: 'g1', name: 'Gym 1' } },
+    })
+    // Gym-swapped entry matching target.exId on e.id with e.rid === 'r-push'
+    const wSwapHit = mkWorkout('w5', '2027-01-12', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }], {
+      entry: { rid: 'r-push', gymSwapFrom: '0026' },
+      workout: { routineIds: ['r-push'], gym: { id: 'g1', name: 'Gym 1' } },
+    })
+    // Unrated top set on matching vs wrong routine
+    const wUnratedOther = mkWorkout('w6', '2027-01-14', BENCH, [{ w: 100, r: 5, done: true }], {
+      entry: { rid: 'r-upper' },
+      workout: { routineIds: ['r-upper'], gym: { id: 'g1', name: 'Gym 1' } },
+    })
+    const wUnratedMatch = mkWorkout('w7', '2027-01-15', BENCH, [{ w: 100, r: 5, done: true }], {
+      entry: { rid: 'r-push' },
+      workout: { routineIds: ['r-push'], gym: { id: 'g1', name: 'Gym 1' } },
+    })
+
+    const S = mkState({
+      exGym: { [BENCH]: { split: true, brands: {}, _ts: 1 } },
+      workouts: [wWrongRoutine, wWrongGym, wFreestyleSibling, wLegacy, wSwapHit, wUnratedOther, wUnratedMatch],
+      forkBlocks: [mkBlock1([tPush, tAny])],
+    })
+
+    const resPush = evalTarget(S, S.forkBlocks[0], tPush, '2027-01-20')
+    expect(resPush.sessionsCount).toBe(2)
+    expect(resPush.hit.workoutId).toBe('w5')
+    expect(resPush.excludedUnratedCount).toBe(1)
+
+    const resAny = evalTarget(S, S.forkBlocks[0], tAny, '2027-01-20')
+    expect(resAny.sessionsCount).toBe(5)
+    expect(resAny.hit.workoutId).toBe('w1')
+    expect(resAny.excludedUnratedCount).toBe(2)
+
+    expect(recentTopSetRpes(S, BENCH, { gymId: 'g1', routineId: 'r-push' })).toEqual([
+      { d: '2027-01-12', rpe: 9 },
+      { d: '2027-01-10', rpe: 7.5 },
+    ])
+
+    expect(workoutBlockHits(S, wWrongRoutine).map(x => x.target.id)).toEqual(['t-any'])
+    expect(workoutBlockHits(S, wSwapHit).map(x => x.target.id)).toEqual(['t-push'])
+
+    expect(workoutBlockUnratedExclusions(S, wUnratedOther).map(x => x.target.id)).toEqual(['t-any'])
+    expect(workoutBlockUnratedExclusions(S, wUnratedMatch).map(x => x.target.id)).toEqual(['t-push', 't-any'])
+  })
+})
+
+describe('evalBlockBwPace and block bwRateMin/bwRateMax', () => {
+  it('clamps normBwRate to [-5, 5], swaps inverted min/max in normBlock, and persists via CRUD', () => {
+    expect(normBwRate(null)).toBeNull()
+    expect(normBwRate('')).toBeNull()
+    expect(normBwRate('abc')).toBeNull()
+    expect(normBwRate(99)).toBe(BW_PACE_MAX_ABS)
+    expect(normBwRate(-99)).toBe(-BW_PACE_MAX_ABS)
+    expect(normBwRate(0.256)).toBe(0.26)
+    expect(normBwRate(-0)).toBe(0)
+
+    const inv = normBlock({ ...mkBlock1([]), bwRateMin: 0.6, bwRateMax: 0.2 })
+    expect(inv.bwRateMin).toBe(0.2)
+    expect(inv.bwRateMax).toBe(0.6)
+
+    const S = mkState()
+    const b = addBlock(S, { ...BLOCK_1_DEFAULTS, bwRateMin: 0.2, bwRateMax: 0.4 })
+    expect(blocksOf(S)[0].bwRateMin).toBe(0.2)
+    expect(blocksOf(S)[0].bwRateMax).toBe(0.4)
+    updateBlock(S, b.id, { bwRateMin: -0.6, bwRateMax: -0.3 })
+    expect(blocksOf(S)[0].bwRateMin).toBe(-0.6)
+    expect(blocksOf(S)[0].bwRateMax).toBe(-0.3)
+  })
+
+  it('guards sparse weigh-ins (<3 points, <14 spanDays, <7 mean-center gap) and upcoming blocks without alarms', () => {
+    const b = mkBlock1([], { bwRateMin: 0.2, bwRateMax: 0.4 })
+    const upcoming = evalBlockBwPace(mkState({
+      bodyweight: [
+        { d: '2027-01-04', w: 80, t: 1 },
+        { d: '2027-01-20', w: 81, t: 2 },
+      ],
+    }), b, '2027-01-01')
+    expect(upcoming).toMatchObject({ enough: false, count: 0, spanDays: 0, delta: null, status: null })
+
+    const twoPts = evalBlockBwPace(mkState({
+      bodyweight: [
+        { d: '2027-01-04', w: 80.0, t: 1 },
+        { d: '2027-01-20', w: 80.6, t: 2 },
+      ],
+    }), b, '2027-01-25')
+    expect(twoPts).toMatchObject({ enough: false, count: 2, spanDays: 16, delta: 0.6, ratePerWeek: null, status: null })
+
+    const shortSpan = evalBlockBwPace(mkState({
+      bodyweight: [
+        { d: '2027-01-04', w: 80.0, t: 1 },
+        { d: '2027-01-10', w: 80.2, t: 2 },
+        { d: '2027-01-17', w: 80.4, t: 3 },
+      ],
+    }), b, '2027-01-25')
+    expect(shortSpan).toMatchObject({ enough: false, count: 3, spanDays: 13, delta: 0.4, status: null })
+
+    // Span is 14 days (Jan 4 to Jan 18), but start window includes day 0,6,6,6? Use distinct days:
+    // day 0, 4, 5, 6 (mean = 3.75) and day 12, 13, 14 (mean = 13 -> gap = 9.25). Wait: with end window [8, 14],
+    // pts at 0, 6, 8, 9, 10, 14 -> startPts: [0, 6] mean 3.0; endPts: [8, 9, 10, 14] mean 10.25 (gap 7.25).
+    // pts at 0, 5, 6, 8, 9, 14 -> startPts: [0, 5, 6] mean 3.67; endPts: [8, 9, 14] mean 10.33 (gap 6.67 < 7!).
+    const narrowCenter = evalBlockBwPace(mkState({
+      bodyweight: [
+        { d: '2027-01-04', w: 80.0, t: 1 }, // day 0
+        { d: '2027-01-09', w: 80.1, t: 2 }, // day 5
+        { d: '2027-01-10', w: 80.2, t: 3 }, // day 6
+        { d: '2027-01-12', w: 80.3, t: 4 }, // day 8
+        { d: '2027-01-13', w: 80.4, t: 5 }, // day 9
+        { d: '2027-01-18', w: 80.5, t: 6 }, // day 14
+      ],
+    }), b, '2027-01-25')
+    expect(narrowCenter.count).toBe(6)
+    expect(narrowCenter.spanDays).toBe(14)
+    expect(narrowCenter.enough).toBe(false)
+    expect(narrowCenter.delta).toBe(0.5)
+    expect(narrowCenter.status).toBeNull()
+  })
+
+  it('computes disjoint 7-day rolling averages and direction-safe below/above/on_pace statuses for bulk and cut', () => {
+    const bw = [
+      { d: '2027-01-04', w: 80.0, t: 1 }, // day 0 -> start avg = 80.2, tStart = 3
+      { d: '2027-01-10', w: 80.4, t: 2 }, // day 6
+      { d: '2027-01-18', w: 80.8, t: 3 }, // day 14 -> end avg = 81.0, tEnd = 17
+      { d: '2027-01-24', w: 81.2, t: 4 }, // day 20
+    ]
+    // centerGap = 14 days = 2 weeks; endAvg - startAvg = 0.8 => rate = +0.40 kg/wk
+    const bulkOk = evalBlockBwPace(mkState({ bodyweight: bw }), mkBlock1([], { bwRateMin: 0.2, bwRateMax: 0.4 }), '2027-01-25')
+    expect(bulkOk).toMatchObject({ enough: true, count: 4, spanDays: 20, startAvg: 80.2, endAvg: 81, delta: 0.8, ratePerWeek: 0.4, status: 'on_pace', unit: 'kg' })
+
+    const bulkBelow = evalBlockBwPace(mkState({ bodyweight: bw }), mkBlock1([], { bwRateMin: 0.5, bwRateMax: 0.8 }), '2027-01-25')
+    expect(bulkBelow.status).toBe('below')
+
+    const bulkAbove = evalBlockBwPace(mkState({ bodyweight: bw }), mkBlock1([], { bwRateMin: 0.1, bwRateMax: 0.3 }), '2027-01-25')
+    expect(bulkAbove.status).toBe('above')
+
+    const cutFast = evalBlockBwPace(mkState({
+      bodyweight: [
+        { d: '2027-01-04', w: 80.0, t: 1 },
+        { d: '2027-01-11', w: 79.2, t: 3 },
+        { d: '2027-01-18', w: 78.4, t: 2 },
+      ],
+    }), mkBlock1([], { bwRateMin: -0.6, bwRateMax: -0.3 }), '2027-01-25')
+    expect(cutFast.enough).toBe(true)
+    expect(cutFast.ratePerWeek).toBe(-0.8)
+    expect(cutFast.status).toBe('below')
+
+    // Closed block freezes bwPace at closedAt
+    const closed = mkBlock1([], { closedAt: '2027-01-10', bwRateMin: 0.2, bwRateMax: 0.4 })
+    const evClosed = evalBlock(mkState({ bodyweight: bw }), closed, '2027-02-01')
+    expect(evClosed.bwPace.enough).toBe(false)
+    expect(evClosed.bwPace.count).toBe(2)
+  })
+})
+
+describe('evalBlockRecap and buildRolloverDraft', () => {
+  it('computes hit/missed counts, distinct total vs qualifying workouts, e1RM % delta, and bwPace', () => {
+    const tHit = mkTarget({ id: 't-hit', exId: BENCH, targetW: 100, targetReps: 5, maxRpe: 9 })
+    const tMiss = mkTarget({ id: 't-miss', exId: SQUAT, targetW: 140, targetReps: 5, maxRpe: 9 })
+    const b = mkBlock1([tHit, tMiss], { closedAt: '2027-01-28', bwRateMin: 0.2, bwRateMax: 0.5 })
+    const S = mkState({
+      bodyweight: [
+        { d: '2027-01-04', w: 80.0, t: 1 },
+        { d: '2027-01-11', w: 80.3, t: 2 },
+        { d: '2027-01-25', w: 80.9, t: 3 },
+      ],
+      workouts: [
+        mkWorkout('w-pre-b', '2026-12-28', BENCH, [{ w: 90, r: 5, rpe: 9, done: true }]),
+        mkWorkout('w1', '2027-01-06', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }]),
+        mkWorkout('w2', '2027-01-10', SQUAT, [{ w: 120, r: 5, rpe: 9, done: true }]),
+        mkWorkout('w3', '2027-01-14', '0293', [{ w: 30, r: 10, rpe: 8, done: true }]), // unrelated lift
+        mkWorkout('w4', '2027-01-20', BENCH, [{ w: 95, r: 5, done: true }]), // unrated
+      ],
+    })
+    const recap = evalBlockRecap(S, b, '2027-02-01')
+    expect(recap.hitCount).toBe(1)
+    expect(recap.missedCount).toBe(1)
+    expect(recap.totalTargets).toBe(2)
+    expect(recap.totalWorkouts).toBe(4)
+    expect(recap.qualifyingWorkouts).toBe(2)
+    expect(recap.bwPace.enough).toBe(true)
+    const ePre = estimate1RM(90, 5, 'weighted', 1)
+    const eHit = estimate1RM(100, 5, 'weighted', 1)
+    const expectedPct = Math.round(((eHit - ePre) / ePre) * 1000) / 10
+    expect(recap.lifts[0].e1rmDeltaPct).toBe(expectedPct)
+    expect(recap.lifts[1].e1rmDeltaPct).toBe(0) // first-session baseline
+  })
+
+  it('builds rollover draft bumping hit targets by weightIncrement (including lb-pinned & custom inc) and holding missed targets', () => {
+    const tHitBench = mkTarget({ id: 't1', exId: BENCH, routineId: 'r-push', gymId: 'g1', targetW: 100, targetReps: 5, maxRpe: 9, baselineOverride: { w: 90, r: 5, rpe: 8 } })
+    const tHitLb = mkTarget({ id: 't2', exId: DB_ROW, targetW: storedWeight({ unit: 'kg', exUnit: { [DB_ROW]: { unit: 'lb', _ts: 1 } } }, DB_ROW, 50), targetReps: 8, maxRpe: 9 })
+    const tMiss = mkTarget({ id: 't3', exId: SQUAT, targetW: 140, targetReps: 5, maxRpe: 8.5 })
+    const b = mkBlock1([tHitBench, tHitLb, tMiss], { name: 'Block 1', bwRateMin: 0.2, bwRateMax: 0.4 })
+    const S = mkState({
+      exUnit: { [DB_ROW]: { unit: 'lb', _ts: 1 } },
+      routines: [{ id: 'r-push', name: 'Push', ex: [{ id: BENCH, sets: 3, reps: 5, inc: 5 }] }],
+      workouts: [
+        mkWorkout('w1', '2027-01-10', BENCH, [{ w: 100, r: 5, rpe: 9, done: true }], { entry: { rid: 'r-push' }, workout: { gym: { id: 'g1', name: 'G1' } } }),
+        mkWorkout('w2', '2027-01-12', DB_ROW, [{ w: tHitLb.targetW, r: 8, rpe: 9, done: true }]),
+        mkWorkout('w3', '2027-01-14', SQUAT, [{ w: 120, r: 5, rpe: 9, done: true }]),
+      ],
+    })
+
+    // effectiveEnd (2027-03-28) >= today (2027-02-01) -> starts 2027-03-29
+    const draftFuture = buildRolloverDraft(S, b, '2027-02-01')
+    expect(draftFuture.name).toBe('Block 2')
+    expect(draftFuture.startDate).toBe('2027-03-29')
+    expect(draftFuture.endDate).toBe('2027-06-20') // 83-day span preserved
+    expect(draftFuture.bwRateMin).toBe(0.2)
+    expect(draftFuture.bwRateMax).toBe(0.4)
+    expect(draftFuture.targets[0]).toMatchObject({
+      exId: BENCH,
+      gymId: 'g1',
+      routineId: 'r-push',
+      targetW: 105, // custom inc 5
+      targetReps: 5,
+      maxRpe: 9,
+      baselineOverride: null,
+    })
+    expect(shownWeight(S, DB_ROW, draftFuture.targets[1].targetW)).toBe(55) // lb-pinned default inc 5 lb
+    expect(draftFuture.targets[2]).toMatchObject({
+      exId: SQUAT,
+      targetW: 140, // missed -> unchanged
+      maxRpe: 8.5,
+      baselineOverride: null,
+    })
+
+    // effectiveEnd < today -> starts today, non-numbered name gets "(next)"
+    const bPast = mkBlock1([tMiss], { name: 'Winter Strength', startDate: '2026-10-01', endDate: '2026-10-30' })
+    const draftPast = buildRolloverDraft(S, bPast, '2027-01-05')
+    expect(draftPast.name).toBe('Winter Strength (next)')
+    expect(draftPast.startDate).toBe('2027-01-05')
+    expect(draftPast.endDate).toBe('2027-02-03')
   })
 })
