@@ -9,6 +9,8 @@ import {
   swapCollisionReason,
   resolveGymSlot,
   resolveRoutineSlots,
+  resolvedRoutineForPreview,
+  resolvedRoutinesForPreview,
   reResolveWorkoutForGym,
   manualSwapCandidates,
   applySavedGymSwaps,
@@ -1466,5 +1468,39 @@ describe('manualSwapCandidates & applySavedGymSwaps: routine scoping, topologica
     ])).toBe(2)
     expect(stCycle.equipProfiles[1].swaps).toEqual({ [HACK]: LEG_EXT, [LEG_EXT]: HACK })
     expect(wCycle.entries.map(e => e.gymSwapFrom)).toEqual([HACK, LEG_EXT])
+  })
+})
+
+describe('gym-swaps: resolvedRoutineForPreview & resolvedRoutinesForPreview', () => {
+  it('preserves exact object/array identity with 0/1 gyms or no matching swaps, and resolves with 2+ gyms', () => {
+    const r1 = { id: 'r1', name: 'Legs', ex: [{ id: HACK, sets: 3, reps: 8, weight: 100 }] }
+    const r2 = { id: 'r2', name: 'Arms', ex: [{ id: BB_CURL, sets: 3, reps: 10, weight: 30 }] }
+    const arr = [r1, r2]
+
+    // 0 gyms -> identity
+    const s0 = baseState({ routines: arr, equipProfiles: [] })
+    expect(resolvedRoutineForPreview(s0, r1)).toBe(r1)
+    expect(resolvedRoutinesForPreview(s0, arr)).toBe(arr)
+
+    // 1 gym even with swaps -> identity
+    const s1 = baseState({ routines: arr, equipProfiles: [{ id: 'g1', name: 'Only', swaps: { [HACK]: LEG_EXT } }], activeEquipId: 'g1' })
+    expect(resolvedRoutineForPreview(s1, r1)).toBe(r1)
+    expect(resolvedRoutinesForPreview(s1, arr)).toBe(arr)
+
+    // 2 gyms, active gym has no swaps -> identity
+    const g1 = { id: 'g1', name: 'Home' }
+    const g2 = { id: 'g2', name: 'Commercial', swaps: { [HACK]: LEG_EXT } }
+    const s2Home = baseState({ routines: arr, equipProfiles: [g1, g2], activeEquipId: 'g1' })
+    expect(resolvedRoutineForPreview(s2Home, r1)).toBe(r1)
+    expect(resolvedRoutinesForPreview(s2Home, arr)).toBe(arr)
+
+    // 2 gyms, active gym swaps HACK -> LEG_EXT (r1 changes, r2 preserves identity)
+    const s2Comm = baseState({ routines: arr, equipProfiles: [g1, g2], activeEquipId: 'g2' })
+    const resArr = resolvedRoutinesForPreview(s2Comm, arr)
+    expect(resArr).not.toBe(arr)
+    expect(resArr[0]).not.toBe(r1)
+    expect(resArr[0].ex[0].id).toBe(LEG_EXT)
+    expect(resArr[1]).toBe(r2)
+    expect(r1.ex[0].id).toBe(HACK) // original routine untouched
   })
 })

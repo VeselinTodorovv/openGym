@@ -6,6 +6,7 @@ import SwipeCards from '../components/SwipeCards.jsx'
 import SwipeRow from '../components/SwipeRow.jsx'
 import RptNextPreview from '../components/RptNextPreview.jsx'
 import GymPill, { askSwitchActiveGym } from '../components/GymPill.jsx'
+import TodayGymPreview from '../components/TodayGymPreview.jsx'
 import { previewNextRptSession } from '../lib/rpt-preview.js'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
@@ -160,6 +161,7 @@ function StartChooser() {
         <div><div className="big">{todayName}</div><div className="muted small">{exCount(todayRoutines.reduce((n, r) => n + r.ex.length, 0))}</div></div>
         <span className="lrow-i" style={{ width: 38, height: 38, borderRadius: 9, fontSize: 'var(--fs-title2)' }}><Icon name={glyphOf(todayRoutines[0].emoji)} /></span>
       </div>
+      <TodayGymPreview S={S} routines={todayRoutines} />
       <Button variant="primary" icon="play" onClick={() => startOrPreview(todayIds)}>{t('Start {0}', todayName)}</Button>
     </div>}
     {others.length > 0 && <OtherRoutines routines={others} />}

@@ -44,6 +44,7 @@ import { isOn } from '../lib/modules.js'
 import { Arranged, CustomizeLink } from '../components/PageLayout.jsx'
 import GymPill from '../components/GymPill.jsx'
 import BlocksCard from '../components/BlocksCard.jsx'
+import { resolvedRoutinesForPreview } from '../lib/gym-swaps.js'
 
 // Home = what to do now + a quick glance. Deep charts & history live in Stats.
 export default function Home() {
@@ -133,6 +134,8 @@ export default function Home() {
   // The streak with its best run and freezes (lib/streak.js), read back from the workouts.
   const todayKey = todayISO()
   const streak = useMemo(() => streakInfo(S, todayKey), [S.workouts, S.weekStart, S.streakRule, S.recoverySessions, S.recoveryStreak, S.activities, S.activityStreak, todayKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const todayRoutineKey = todayRoutines.map(r => r.id).join(',')
+  const previewTodayRoutines = useMemo(() => resolvedRoutinesForPreview(S, todayRoutines), [todayRoutineKey, S.routines, S.equipProfiles, S.activeEquipId, S.active?.gym?.id]) // eslint-disable-line react-hooks/exhaustive-deps
   // Settings → Modules (lib/modules.js): what a module switched off hides here.
   const on = id => isOn(S, id)
   const bwPoints = S.bodyweight.slice(-30).map(b => ({ t: weighInAt(b), y: b.w, d: b.d }))
@@ -208,7 +211,7 @@ export default function Home() {
             </div>
           </div>
           {x.done ? <span className="tag today-done-tag">{t('Done')}</span>
-            : <span className="row" style={{ gap: 8 }}><MiniBodyMap routines={x.routines} body={S.body} /><span className="tag acc">{t('Start')}</span></span>}
+            : <span className="row" style={{ gap: 8 }}><MiniBodyMap routines={resolvedRoutinesForPreview(S, x.routines)} body={S.body} /><span className="tag acc">{t('Start')}</span></span>}
         </div>
       }) : doneRows ? doneRows.map((w, i) => <div key={w.id} className="today-row today-split" data-tour={i ? undefined : 'today'} {...tappable(() => workoutDetailSheet(w, againOpts()))}>
           <div className="row" style={{ gap: 9, minWidth: 0 }}>
@@ -239,7 +242,7 @@ export default function Home() {
         </div>
         {S.active ? <span className="tag" style={{ color: 'var(--orange-ink)', background: 'color-mix(in srgb,var(--orange) 16%,transparent)' }}>{editingSaved ? t('Edit') : t('Resume')}</span>
           : doneToday ? <span className="tag today-done-tag">{t('Done')}</span>
-          : routine ? <span className="row" style={{ gap: 8 }}><MiniBodyMap routines={todayRoutines} body={S.body} /><span className="tag acc">{t('Start')}</span></span>
+          : routine ? <span className="row" style={{ gap: 8 }}><MiniBodyMap routines={previewTodayRoutines} body={S.body} /><span className="tag acc">{t('Start')}</span></span>
           : <Icon name="plus" className="chev" />}
       </div>}
       {/* openNutrition's fasting window (lib/sister-nutrition.js), when this device is linked. */}
