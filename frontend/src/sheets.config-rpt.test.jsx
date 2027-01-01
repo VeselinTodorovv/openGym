@@ -183,6 +183,61 @@ describe('ExConfig & ProgressionFields for per-set reactive RPE ramp (`rpt`)', (
     expect(savedSlot.rptRir).toEqual([2, 1, 1])
     expect(savedSlot.weight).toBe(55) // baseline untouched so rep progression is not reset!
   })
+
+  it('manages optional separate back-off rep range toggle, defaults, persistence, rule switch, per-side alignment, and sets 2->1->2 draft', () => {
+    const saveBtn = h => [...h.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    const switchOf = (h, title) => findRow(h, title)?.querySelector('button, [role=switch], input[type=checkbox]')
+
+    // Hidden when sets === 1
+    const single = openConfig(BENCH, { prog: 'rpt', sets: 1, repsMin: 6, reps: 8, weight: 100 })
+    expect(findRow(single.host, 'Different reps on back-off sets')).toBeUndefined()
+
+    // Defaults OFF at sets >= 2; toggling ON seeds 8–12 from 6–8 and persists both keys
+    const cfg = openConfig(BENCH, { prog: 'rpt', sets: 3, repsMin: 6, reps: 8, weight: 100 })
+    expect(findRow(cfg.host, 'Different reps on back-off sets')).toBeTruthy()
+    expect(stepperByLabel(cfg.host, 'Back-off reps from')).toBeUndefined()
+    act(() => switchOf(cfg.host, 'Different reps on back-off sets').click())
+    expect(stepperByLabel(cfg.host, 'Back-off reps from')?.querySelector('input')?.value).toBe('8')
+    expect(stepperByLabel(cfg.host, 'Back-off reps up to')?.querySelector('input')?.value).toBe('12')
+
+    // Stepping Sets 3 -> 1 -> 3 hides row at 1 and preserves draft on return to 2+
+    const setsMinus = stepperByLabel(cfg.host, 'Sets').querySelector('[aria-label*=": Decrease"]')
+    const setsPlus = stepperByLabel(cfg.host, 'Sets').querySelector('[aria-label*=": Increase"]')
+    act(() => setsMinus.click())
+    act(() => setsMinus.click())
+    expect(findRow(cfg.host, 'Different reps on back-off sets')).toBeUndefined()
+    act(() => setsPlus.click())
+    act(() => setsPlus.click())
+    expect(stepperByLabel(cfg.host, 'Back-off reps from')?.querySelector('input')?.value).toBe('8')
+    expect(stepperByLabel(cfg.host, 'Back-off reps up to')?.querySelector('input')?.value).toBe('12')
+
+    act(() => saveBtn(cfg.host).click())
+    expect(cfg.onSave.mock.calls[0][0]).toMatchObject({ prog: 'rpt', rptBoRepsMin: 8, rptBoRepsMax: 12 })
+
+    // Toggling OFF strips both keys
+    const offCfg = openConfig(BENCH, { prog: 'rpt', sets: 3, repsMin: 6, reps: 8, rptBoRepsMin: 8, rptBoRepsMax: 12 })
+    act(() => switchOf(offCfg.host, 'Different reps on back-off sets').click())
+    expect(stepperByLabel(offCfg.host, 'Back-off reps from')).toBeUndefined()
+    act(() => saveBtn(offCfg.host).click())
+    expect(offCfg.onSave.mock.calls[0][0].rptBoRepsMin).toBeUndefined()
+    expect(offCfg.onSave.mock.calls[0][0].rptBoRepsMax).toBeUndefined()
+
+    // Switching rule away from rpt strips both keys
+    const swCfg = openConfig(BENCH, { prog: 'rpt', sets: 3, repsMin: 6, reps: 8, rptBoRepsMin: 8, rptBoRepsMax: 12 })
+    pickSelectOption(swCfg.host, 'Rule', 'Double progression')
+    act(() => saveBtn(swCfg.host).click())
+    expect(swCfg.onSave.mock.calls[0][0].prog).toBe('double')
+    expect(swCfg.onSave.mock.calls[0][0].rptBoRepsMin).toBeUndefined()
+    expect(swCfg.onSave.mock.calls[0][0].rptBoRepsMax).toBeUndefined()
+
+    // Per side toggle aligns odd back-off rep bounds to even
+    const psCfg = openConfig(BENCH, { prog: 'rpt', sets: 3, repsMin: 6, reps: 8, rptBoRepsMin: 9, rptBoRepsMax: 13 })
+    act(() => switchOf(psCfg.host, 'Per side').click())
+    expect(stepperByLabel(psCfg.host, 'Back-off reps from')?.querySelector('input')?.value).toBe('10')
+    expect(stepperByLabel(psCfg.host, 'Back-off reps up to')?.querySelector('input')?.value).toBe('14')
+    act(() => saveBtn(psCfg.host).click())
+    expect(psCfg.onSave.mock.calls[0][0]).toMatchObject({ side: true, rptBoRepsMin: 10, rptBoRepsMax: 14 })
+  })
 })
 
 describe('Live Workout reactive RPT set adjustments (custom RPEs + pinned units)', () => {
@@ -479,5 +534,66 @@ describe('Live Workout reactive RPT set adjustments (custom RPEs + pinned units)
     act(() => bfHost.querySelector('.progline').click())
     const bfCfg = mountSheet(useUI.getState().sheets.at(-1))
     expect(stepperByLabel(bfCfg, 'Weight (kg)')?.querySelector('input')?.value).toBe('55')
+  })
+
+  it('shows back-off rep divider only when active, reacts to Set 1 check-off, restores weight on untick while keeping boRepsMin, and seeds Set 2 on + Add set from 1 set', () => {
+    const S = clone(DEF)
+    S.unit = 'kg'
+    S.effort = 'rpe'
+
+    // Without separate back-off range -> no divider
+    const plainEntry = {
+      id: CABLE.id, rid: 'r1',
+      ...buildPlannedEntry(S, { id: CABLE.id, sets: 3, reps: 8, repsMin: 6, weight: 100, inc: 2.5, prog: 'rpt' }, { id: 'r1', name: 'Push' }),
+    }
+    const plainHost = mountWorkout([plainEntry])
+    expect([...plainHost.querySelectorAll('.setph')].some(el => el.textContent.includes('Back-off sets'))).toBe(false)
+
+    // With separate back-off range 6–8 / 8–12
+    const boEntry = {
+      id: CABLE.id, rid: 'r1',
+      ...buildPlannedEntry(S, { id: CABLE.id, sets: 3, reps: 8, repsMin: 6, weight: 100, inc: 2.5, prog: 'rpt', rptBoRepsMin: 8, rptBoRepsMax: 12 }, { id: 'r1', name: 'Push' }),
+    }
+    const host = mountWorkout([boEntry])
+    const dividers = [...host.querySelectorAll('.setph')].map(el => el.textContent)
+    expect(dividers).toEqual(['Back-off sets · 8–12 reps'])
+    expect(weightInputs(host).map(el => el.value)).toEqual(['100', '100', '100'])
+    expect(repInputs(host).map(el => el.value)).toEqual(['6', '8', '8'])
+
+    // Complete Set 1 as 100 × 7 @ RPE 8 -> Sets 2 & 3 drop reactively to 92.5 kg
+    act(() => {
+      const r0 = repInputs(host)[0]
+      setVal.call(r0, '7')
+      r0.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => host.querySelectorAll('.effcell.is-empty')[0].click())
+    const effSheet = mountSheet(useUI.getState().sheets.at(-1))
+    act(() => [...effSheet.querySelectorAll('.menu-item')].find(b => b.textContent.includes('Two more reps')).click())
+    expect(weightInputs(host).map(el => el.value)).toEqual(['100', '92.5', '92.5'])
+
+    // Untick Set 1 -> restores Set 2 & 3 weight to 100 kg while preserving r = 8
+    act(() => host.querySelectorAll('.wl-unit [role="checkbox"]')[0].click())
+    expect(weightInputs(host).map(el => el.value)).toEqual(['100', '100', '100'])
+    expect(repInputs(host).map(el => el.value)).toEqual(['7', '8', '8'])
+
+    // 1 -> 2 sets via + Add set seeds boRepsMin (8) and drops weight reactively after Set 1 is done
+    const singleEntry = {
+      id: CABLE.id, rid: 'r1',
+      ...buildPlannedEntry(S, { id: CABLE.id, sets: 1, reps: 8, repsMin: 6, weight: 100, inc: 2.5, prog: 'rpt', rptBoRepsMin: 8, rptBoRepsMax: 12 }, { id: 'r1', name: 'Push' }),
+    }
+    const singleHost = mountWorkout([singleEntry])
+    act(() => {
+      const r0 = repInputs(singleHost)[0]
+      setVal.call(r0, '7')
+      r0.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => singleHost.querySelectorAll('.effcell.is-empty')[0].click())
+    const effSingle = mountSheet(useUI.getState().sheets.at(-1))
+    act(() => [...effSingle.querySelectorAll('.menu-item')].find(b => b.textContent.includes('Two more reps')).click())
+    act(() => [...singleHost.querySelectorAll('button.wk-add')].find(b => b.textContent.includes('Add set')).click())
+    expect(weightInputs(singleHost)).toHaveLength(2)
+    expect(repInputs(singleHost).map(el => el.value)).toEqual(['7', '8'])
+    expect(Number(weightInputs(singleHost)[1].value)).toBeLessThan(100)
+    expect([...singleHost.querySelectorAll('.setph')].map(el => el.textContent)).toEqual(['Back-off sets · 8–12 reps'])
   })
 })

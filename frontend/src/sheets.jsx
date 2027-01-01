@@ -93,7 +93,7 @@ import { nextStep } from './lib/weight-step.js'
 import { mergeSlotEdit } from './lib/slot-edit.ts'
 import { policyFor, profileRule, defaultIncrement, weightIncrement, POLICIES_FOR, POLICY_NAME, POLICY_DESC, MAX_BW_SETS, MAX_TRIPLE_SETS, DENSITY_FLOOR, dupReps, RPT_DEFAULT_MIN_RIR, clampRptRir, isDefaultRptRirs, rptTargetRirs, rptTopMinRirOf } from './lib/progression.ts'
 import { normalizeRepRange } from './lib/rep-range.js'
-import { isBackoff, backoffWeights, backoffPctAt, BACKOFF_PCT_MIN, BACKOFF_PCT_MAX } from './lib/backoff.js'
+import { isBackoff, backoffWeights, backoffPctAt, rptBackoffRangeOf, BACKOFF_PCT_MIN, BACKOFF_PCT_MAX } from './lib/backoff.js'
 import { isTmPolicy, tmParams, TM_DEFAULTS, TM_FACTOR } from './lib/training-max.ts'
 import { failureSetsOf, failureFieldsOf } from './lib/failure-selection.ts'
 import { isPyramid, normalizePyramid, normalizePyramidRest, normalizePyramidWeight, pyramidFromFlat, flatFromPyramid, pyramidLabel, PYRAMID_MAX, MAX_PYRAMID_SETS, PYRAMID_PRESETS } from './lib/pyramid.js'
@@ -2595,6 +2595,17 @@ function ProgressionFields({ st, ex, mode, c, setC, routine, unit, perSide, bw, 
   const stride = mode === 'reps' && perSide ? 2 : 1
   const range = climbsRange(active) ? normalizeRepRange(c.reps, c.repsMin, stride) : null
   const epleyEligible = mode === 'reps' && !isBw({ ...c, id: ex.id }) && !tmRule && (active === 'linear' || climbsRange(active))
+  const hasBoRange = c.rptBoRepsMin != null || c.rptBoRepsMax != null
+  const toggleBoRange = on => setC(x => {
+    if (!on) {
+      const { rptBoRepsMin: _a, rptBoRepsMax: _b, ...rest } = x
+      return rest
+    }
+    const curRange = normalizeRepRange(x.reps, x.repsMin, stride)
+    const seedMin = Math.min(PLAN_MAX_REPS, curRange.reps)
+    const seedMax = Math.min(PLAN_MAX_REPS, seedMin + 4 * stride)
+    return { ...x, rptBoRepsMin: seedMin, rptBoRepsMax: seedMax }
+  })
   // What is typed is shown as typed, 0 for an emptied field included: shown as the default 90
   // instead, the field could not be emptied to type a new percentage.
   const deloadPercent = Math.round((c.deloadFactor != null && Number.isFinite(Number(c.deloadFactor)) ? Number(c.deloadFactor) : 0.9) * 100)
@@ -2667,6 +2678,19 @@ function ProgressionFields({ st, ex, mode, c, setC, routine, unit, perSide, bw, 
             ))}
           </div>
         ))}
+      </>}
+      {!assisted && rptSetCount >= 2 && <>
+        <div className="sect-b" style={{ marginBottom: hasBoRange ? 8 : 12 }}>
+          <Row title={t('Different reps on back-off sets')} subtitle={t('Use a separate rep range for sets 2 and onward.')}>
+            <Switch checked={hasBoRange} onChange={toggleBoRange} />
+          </Row>
+        </div>
+        {hasBoRange && <div className="row cfgrow" style={{ marginBottom: 12 }}>
+          <Stepper label={t('Back-off reps from')} value={c.rptBoRepsMin ?? range.reps} step={stride} min={stride} max={PLAN_MAX_REPS} decimal={false}
+            onChange={v => setC(x => ({ ...x, rptBoRepsMin: v }))} />
+          <Stepper label={t('Back-off reps up to')} value={c.rptBoRepsMax ?? range.reps} step={stride} min={stride} max={PLAN_MAX_REPS} decimal={false}
+            onChange={v => setC(x => ({ ...x, rptBoRepsMax: v }))} />
+        </div>}
       </>}
       <div className="sect-b" style={{ marginBottom: effOff || rptPreview ? 8 : 18 }}>
         <SelectRow title={t('Effort gate')} sheetTitle={t('Effort gate')} value={String(rptMinRir)}
@@ -3016,6 +3040,8 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
       if (!isDefaultRptRirs(rirs, sets)) prog.rptRir = rirs
       const minRir = rptTopMinRirOf(c)
       if (minRir !== RPT_DEFAULT_MIN_RIR) prog.topMinRir = minRir
+      const bo = (c.rptBoRepsMin != null || c.rptBoRepsMax != null) ? rptBackoffRangeOf(c, perSide ? 2 : 1) : null
+      if (bo) { prog.rptBoRepsMin = bo.repsMin; prog.rptBoRepsMax = bo.reps }
     }
     // A training-max rule (lib/training-max.ts): the TM only when typed, with the unit it was typed
     // in (`tmU`, so a kg/lb switch elsewhere cannot leave it meaning the other unit); the cycle's
@@ -3408,6 +3434,10 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
         <Switch checked={perSide} onChange={v => setC(x => {
           if (mode === 'time') return { ...x, side: v || undefined }
           const next = { ...x, side: v || undefined, reps: v ? Math.ceil((x.reps || 0) / 2) * 2 : x.reps }
+          if (v && (next.rptBoRepsMin != null || next.rptBoRepsMax != null)) {
+            const bo = rptBackoffRangeOf(next, 2)
+            if (bo) { next.rptBoRepsMin = bo.repsMin; next.rptBoRepsMax = bo.reps }
+          }
           return climbsRange(policyFor({ ...next, id: ex.id }, routine, 'reps', profileRule(st)))
             ? { ...next, ...normalizeRepRange(next.reps, next.repsMin, v ? 2 : 1) }
             : next
