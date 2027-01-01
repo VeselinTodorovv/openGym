@@ -11,8 +11,8 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         // 20000 + n since 1.4.7: always above the Wear OS app's code (n + 10000), see wear/build.gradle (#1687).
-        versionCode 20064
-        versionName "1.4.7.5"
+        versionCode 20065
+        versionName "1.4.7.6"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
