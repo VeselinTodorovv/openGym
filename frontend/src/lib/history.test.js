@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { nextTrainingDay, modeOf, isTimed, fmtSec, setLabel, defaultConfig, pickedExerciseConfig, lastLoggedShape, buildSets, freestyleConfig, exLine, workoutVolume, bestWeightFor, bestWeightForEntry, completedRepsOf, metricRowsForEntry, effortOf, stepEffort, capEffort, isBw, isPerSide, sideReps, repStep, cascadeWeight, insertWarmupRow, makeWarmupAt, canBeWarmup, makeWorkAt, removeRowAt, removeLastSet, setSpanAt, workSetsDone, setsDone, setsDoneActive, setUnits, doneUnits, setUnitsTotal, pairAdjacent, unpairSuperset, supersetUnits, sessionSections, applyIntensifierPlan, pinnedNoteFor, exNoteFor, effectiveRoutineIds, effectiveRoutines, effectiveRoutineId, effectiveRoutine, lastEntryFor, entryExcluded, entryRoutineId, setsRepsOf, newExDefaultsOf, NEW_EX_DEFAULTS } from './history.ts'
+import { entryPlan } from './history/labels.ts'
 import { makeSideSet, setSideField, toggleSide, WEIGHT_ORIGIN_MANUAL } from './workout-model.ts'
 import { EXDB } from './exercises.ts'
 import { todayISO, isoOf } from './format.ts'
@@ -1895,5 +1896,30 @@ describe('setLabel — with a weight unit', () => {
 
   it('leaves cardio alone: minutes and a speed have their own units', () => {
     expect(setLabel(CARDIO, { min: 20, speed: 10, done: true }, { id: CARDIO, mode: 'cardio' }, undefined, 'kg')).toBe('20 min @ 10 km/h')
+  })
+})
+
+describe('rpt separate back-off rep range labels (exLine & entryPlan)', () => {
+  const base = { id: LIFT, mode: 'reps', sets: 3, repsMin: 6, reps: 8, weight: 100, prog: 'rpt' }
+
+  it('formats 1 × 6–8 + 2 × 8–12 and exact boMin === boMax targets', () => {
+    expect(exLine({ ...base, rptBoRepsMin: 8, rptBoRepsMax: 12 }, 'kg')).toBe('1 × 6–8 + 2 × 8–12 · 100 kg')
+    expect(exLine({ ...base, rptBoRepsMin: 10, rptBoRepsMax: 10 }, 'kg')).toBe('1 × 6–8 + 2 × 10 · 100 kg')
+    expect(entryPlan({ sets: 3, repsMin: 6, reps: 8, weight: 100 }, { ...base, rpt: { rirs: [2, 1, 0], repsMin: 6, reps: 8, boRepsMin: 8, boReps: 12 } }, 'reps', 'kg').text)
+      .toBe('1 × 6–8 + 2 × 8–12')
+    expect(entryPlan({ sets: 3, repsMin: 6, reps: 8, weight: 100 }, { ...base, rpt: { rirs: [2, 1, 0], repsMin: 6, reps: 8, boRepsMin: 10, boReps: 10 } }, 'reps', 'kg').text)
+      .toBe('1 × 6–8 + 2 × 10')
+  })
+
+  it('formats per-side splits cleanly for separate back-off ranges', () => {
+    const sideCfg = { id: LIFT, mode: 'reps', side: true, sets: 3, repsMin: 12, reps: 16, weight: 20, prog: 'rpt', rptBoRepsMin: 16, rptBoRepsMax: 24 }
+    expect(exLine(sideCfg, 'kg')).toBe('1 × 12–16 + 2 × 16–24 · 20 kg · 6–8 + 8–12/side')
+  })
+
+  it('guards non-rpt rules, sets === 1, and preserves exact parity when unset', () => {
+    expect(exLine({ ...base, prog: 'double', rptBoRepsMin: 8, rptBoRepsMax: 12 }, 'kg')).toBe('3 × 6–8 · 100 kg')
+    expect(exLine({ ...base, sets: 1, rptBoRepsMin: 8, rptBoRepsMax: 12 }, 'kg')).toBe('1 × 6–8 · 100 kg')
+    expect(exLine(base, 'kg')).toBe('3 × 6–8 · 100 kg')
+    expect(entryPlan({ sets: 3, repsMin: 6, reps: 8, weight: 100 }, base, 'reps', 'kg').text).toBe('3 × 6–8')
   })
 })

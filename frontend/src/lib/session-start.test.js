@@ -259,3 +259,71 @@ describe('deload week with gymSplitView', () => {
     expect(entry.target.weight).toBe(80)
   })
 })
+
+describe('rpt separate back-off rep range in session-start', () => {
+  it('opens Sets 2+ flat in weight and at boRepsMin (straight and per-side), and stamps target.rpt even when sets === 1', () => {
+    const cfg = { id: '0025', sets: 3, repsMin: 6, reps: 8, weight: 100, inc: 2.5, prog: 'rpt', rptBoRepsMin: 8, rptBoRepsMax: 12 }
+    const routine = { id: 'r1', name: 'Push', ex: [cfg] }
+    const [entry] = buildSessionEntries({ unit: 'kg', exWeights: {}, routines: [routine], workouts: [] }, routine)
+    expect(entry.target.rpt).toEqual({ rirs: [2, 1, 0], repsMin: 6, reps: 8, boRepsMin: 8, boReps: 12 })
+    expect(entry.sets.map(s => ({ w: s.w, r: s.r }))).toEqual([
+      { w: 100, r: 6 },
+      { w: 100, r: 8 },
+      { w: 100, r: 8 },
+    ])
+
+    // Per-side splits boRepsMin evenly across L/R
+    const sideCfg = { id: '0031', sets: 2, repsMin: 12, reps: 16, side: true, weight: 20, inc: 2, prog: 'rpt', rptBoRepsMin: 16, rptBoRepsMax: 24 }
+    const sideRoutine = { id: 'r2', name: 'Arms', ex: [sideCfg] }
+    const [sideEntry] = buildSessionEntries({ unit: 'kg', exWeights: {}, routines: [sideRoutine], workouts: [] }, sideRoutine)
+    expect(sideEntry.target.rpt).toEqual({ rirs: [1, 0], repsMin: 12, reps: 16, boRepsMin: 16, boReps: 24 })
+    expect(sideEntry.sets[0].sides.L.r).toBe(6)
+    expect(sideEntry.sets[1].sides.L.r).toBe(8)
+    expect(sideEntry.sets[1].sides.R.r).toBe(8)
+    expect(sideEntry.sets[1].w).toBe(20)
+
+    // sets === 1 still stamps boRepsMin/boReps for mid-workout + Add set
+    const singleCfg = { ...cfg, sets: 1 }
+    const singleRoutine = { id: 'r3', name: 'Single', ex: [singleCfg] }
+    const [singleEntry] = buildSessionEntries({ unit: 'kg', exWeights: {}, routines: [singleRoutine], workouts: [] }, singleRoutine)
+    expect(singleEntry.target.rpt).toEqual({ rirs: [1], repsMin: 6, reps: 8, boRepsMin: 8, boReps: 12 })
+  })
+
+  it('keeps Sets 2+ at boRepsMin and warm-ups capped at Set 1 top during a coarse-jump rpt bridge', () => {
+    const cfg = { id: '0025', sets: 3, warmupSets: 1, repsMin: 6, reps: 8, weight: 40, inc: 10, prog: 'rpt', rptBoRepsMin: 10, rptBoRepsMax: 14 }
+    const routine = { id: 'r1', name: 'Bridge', ex: [cfg] }
+    const state = {
+      unit: 'kg',
+      effort: 'rpe',
+      exWeights: {},
+      routines: [routine],
+      workouts: [{
+        id: 'w1', d: '2026-10-01', routineIds: ['r1'],
+        entries: [{
+          id: '0025', rid: 'r1',
+          planned: { sets: 3, repsMin: 6, reps: 8, weight: 40 },
+          target: { ...cfg, rpt: { rirs: [2, 1, 0], repsMin: 6, reps: 8, boRepsMin: 10, boReps: 14 } },
+          sets: [{ w: 40, r: 8, rpe: 8, done: true }, { w: 40, r: 10, rpe: 9, done: true }, { w: 40, r: 10, rpe: 10, done: true }],
+        }],
+      }],
+    }
+    const [entry] = buildSessionEntries(state, routine)
+    expect(entry.plan.reps).toBe(9)
+    expect(entry.plan.rptBackoffReps).toBe(8)
+    expect(entry.sets[0].phase).toBe('warmup')
+    expect(entry.sets[0].r).toBe(8) // warm-up capped at Set 1 top
+    expect(entry.sets[1]).toMatchObject({ w: 40, r: 9 }) // Set 1 bridged
+    expect(entry.sets[2]).toMatchObject({ w: 40, r: 10 }) // Set 2 uses boRepsMin
+    expect(entry.sets[3]).toMatchObject({ w: 40, r: 10 }) // Set 3 uses boRepsMin
+  })
+
+  it('clears stale static backoffPct and backoffReps on routine-inherited rpt slots', () => {
+    const cfg = { id: '0025', sets: 3, repsMin: 6, reps: 8, weight: 100, inc: 2.5, backoff: true, backoffPct: 85, backoffReps: 12 }
+    const routine = { id: 'r1', name: 'Inherited', prog: 'rpt', ex: [cfg] }
+    const [entry] = buildSessionEntries({ unit: 'kg', exWeights: {}, routines: [routine], workouts: [] }, routine)
+    expect(entry.plan.policy).toBe('rpt')
+    expect(entry.target.rpt).toEqual({ rirs: [2, 1, 0], repsMin: 6, reps: 8 })
+    expect('backoffPct' in entry.target).toBe(false)
+    expect('backoffReps' in entry.target).toBe(false)
+  })
+})

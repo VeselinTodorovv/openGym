@@ -58,7 +58,7 @@ import LiveCard from '../components/LiveCard.jsx'
 import Icon from '../components/Icon.jsx'
 import { Button, Check, NumberField } from '../components/ui.jsx'
 import { defaultIncrement, weightIncrement, stepWeight } from '../lib/progression.ts'
-import { rptTargetRirs, applyReactiveRpt } from '../lib/backoff.js'
+import { rptTargetRirs, rptBackoffRangeOf, applyReactiveRpt } from '../lib/backoff.js'
 import { isRptCalisthenics, rptBodyLoadFor } from '../lib/bw-load.js'
 import { normalizeRepRange } from '../lib/rep-range.js'
 import { progressionGuidance } from '../lib/progression-copy.js'
@@ -194,6 +194,15 @@ function cascadeSpecFor(_s, e) {
   return e?.target?.backoffStep || 0
 }
 
+const rptBoRangeOfEntry = e => {
+  if (!e?.target?.rpt) return null
+  const cfg = { ...(e.target || {}), id: e.id }
+  if (isAssisted(cfg)) return null
+  const lo = Number(e.target.rpt.boRepsMin), hi = Number(e.target.rpt.boReps)
+  if (lo > 0 && hi > 0) return { repsMin: lo, reps: hi }
+  return rptBackoffRangeOf(cfg, repStep(cfg))
+}
+
 function rptSpecFor(s, e) {
   const cfg = { ...(e?.target || {}), id: e?.id }
   if (modeOf(cfg) !== 'reps' || !e?.target?.rpt || isAssisted(cfg)) return null
@@ -212,12 +221,14 @@ function rptSpecFor(s, e) {
     e.target.rpt.repsMin ?? e.planned?.repsMin ?? cfg.repsMin,
     repStep(cfg)
   )
+  const boRange = rptBoRangeOfEntry(e)
   return {
     rirs: Array.isArray(e.target.rpt.rirs) ? e.target.rpt.rirs : undefined,
     rptRir: Array.isArray(cfg.rptRir) ? cfg.rptRir : undefined,
     ramp: e.target.rpt.ramp ?? cfg.rptRamp,
     repsMin: range.repsMin,
     reps: range.reps,
+    ...(boRange ? { boRepsMin: boRange.repsMin, boReps: boRange.reps } : {}),
     grid: backoffGrid(V, cfg, { allowZero }),
     floor,
     bw,
@@ -1182,7 +1193,7 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
           title={byDist ? t('Log speed instead') : t('Log distance instead')}>{col2.hd}<Icon name="swap" /></button>
         : col2.hd}</span>}{col3 && <span className={col3.eff ? 'eff-sp' : 'r-sp inc-sp'}>{col3.hd}</span>}{timed && <span className="ck-sp" />}<span className="ck-sp" /></div>
       <span id={optsId} className="vh">{t('Options: copy, remove')}</span>
-      {entry.sets.map((s, i) => {
+      {(() => { const rptBo = rptBoRangeOfEntry(entry); return entry.sets.map((s, i) => {
         const warm = isWarmupRow(s)
         const warmBefore = i > 0 && isWarmupRow(entry.sets[i - 1])
         const isFirstWarmup = warm && !warmBefore
@@ -1196,6 +1207,9 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
         return <div key={i}>
           {isFirstWarmup && <div className="setph">{t('Warm-up')}</div>}
           {!warm && warmBefore && <div className="setsep" />}
+          {!warm && phaseNum === 2 && rptBo && (
+            <div className="setph">{t('Back-off sets · {0} reps', rptBo.repsMin === rptBo.reps ? String(rptBo.repsMin) : `${rptBo.repsMin}–${rptBo.reps}`)}</div>
+          )}
           {/* A pyramid's Max set: the reps are what you managed, not a number to hit. */}
           {/* With the record to beat at this set's weight or heavier, from before this session. */}
           {!warm && s.max && <div className="setph">{t('Max: as many reps as you can')}{(() => {
@@ -1270,7 +1284,7 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
             </div>}
           </>}
         </div>
-      })}
+      }) })()}
       <div style={{ height: 8 }} />
       {wc.setShortcuts ? <div className="row" style={{ flexWrap: 'wrap' }}>
         <Button className="wk-add" size="sm" icon="sunrise" aria-label={several ? inEx(t('Add warm-up set')) : undefined} onClick={onAddWarmup}>{t('Add warm-up set')}</Button>
@@ -1826,13 +1840,16 @@ function ActiveWorkout() {
       else e.sets.push({ sec, w, done: false })
     }
     else {
+      const workCount = e.sets.filter(x => !isWarmupRow(x)).length
+      const boRange = rptBoRangeOfEntry(e)
+      const boSeedR = workCount === 1 && boRange ? boRange.repsMin : null
       // An extra set past a pyramid copies the last one's target, Max included.
-      const row = { w: l ? l.w : 0, r: l ? l.r : e.target.reps, done: false, ...(l && l.max ? { max: true } : {}) }
+      const row = { w: l ? l.w : 0, r: boSeedR ?? (l ? l.r : e.target.reps), done: false, ...(l && l.max ? { max: true } : {}) }
       // A unilateral exercise keeps adding per-side rows (issue #60): seed each side from the
       // previous set's own side when it had one, else split the row's total evenly.
       e.sets.push(isPerSide({ ...(e.target || {}), id: e.id })
         ? (l && isSideSet(l)
-          ? makeSideSet({ w: l.sides.L.w, r: (l.sides.L.r || 0) * 2 })
+          ? makeSideSet({ w: l.sides.L.w, r: boSeedR ?? (l.sides.L.r || 0) * 2 })
           : makeSideSet(row))
         : row)
       if (!editing) reapplyReactiveRpt(curS, e)

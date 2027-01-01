@@ -95,10 +95,12 @@ export interface ExerciseCfg {
   /** Top set then % back-off (lib/backoff.js): the back-off sets' share of the top set, and their reps. */
   backoffPct?: unknown
   backoffReps?: unknown
-  /** Top set & back-offs (`rpt`): per-set target RIRs, legacy ramp, Set-1 effort gate, and session stamp. */
+  /** Top set & back-offs (`rpt`): per-set target RIRs, legacy ramp, Set-1 effort gate, optional back-off rep range, and session stamp. */
   rptRir?: unknown
   rptRamp?: unknown
   topMinRir?: unknown
+  rptBoRepsMin?: number
+  rptBoRepsMax?: number
   rpt?: unknown
   /** Sets taken to failure: 'all' or 1-based set numbers. */
   failureSets?: unknown

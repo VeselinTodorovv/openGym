@@ -6,7 +6,7 @@ import { fmtDist, fmtPace } from '../distance.js'
 import { setBandsOf, bandText } from '../bands.js'
 import { hasIncline, hasLevel } from '../incline.js'
 import { isFailureSet, isSideSet, isWarmupRow, dropsOf, clustersOf } from '../workout-model.ts'
-import { backoffStepOf, backoffWeights, backoffPctOf, backoffPctAt, backoffRepsOf } from '../backoff.js'
+import { backoffStepOf, backoffWeights, backoffPctOf, backoffPctAt, backoffRepsOf, rptBackoffRangeOf } from '../backoff.js'
 import { dbLoadOf, bellsIn } from '../dumbbells.ts'
 // i18n-core, not i18n: this file is imported by mcp/, which is plain Node with no Vite and no
 // React. i18n.js is the Vite half — import.meta.glob over the locale packs, useSyncExternalStore
@@ -142,6 +142,18 @@ export function holdTail(sec: number): string {
 // as "2 × 15" in the plan and then open at 10. `fmt` formats each bound (a per-side split).
 const hasRange = (cfg: ExerciseCfg): boolean => cfg.repsMin! > 0 && cfg.repsMin! < cfg.reps!
 const repsOf = (cfg: ExerciseCfg, fmt: (v: number | undefined) => string = v => String(v)): string => (hasRange(cfg) ? `${fmt(cfg.repsMin)}–${fmt(cfg.reps)}` : fmt(cfg.reps))
+const fmtBoRange = (lo: number, hi: number, fmt: (v: number) => string = v => String(v)): string => (lo === hi ? fmt(lo) : `${fmt(lo)}–${fmt(hi)}`)
+const rptBoOf = (cfg: ExerciseCfg): { repsMin: number; reps: number } | null => {
+  if (modeOf(cfg) !== 'reps' || isPyramid(cfg)) return null
+  if (cfg.prog && cfg.prog !== 'rpt') return null
+  const n = cfg.sets || 1
+  if (n <= 1 || cfg.setsMax! > n) return null
+  const stamp = cfg.rpt && typeof cfg.rpt === 'object' ? cfg.rpt as Record<string, unknown> : null
+  if (stamp && Number(stamp.boRepsMin) > 0 && Number(stamp.boReps) > 0) {
+    return { repsMin: Number(stamp.boRepsMin), reps: Number(stamp.boReps) }
+  }
+  return rptBackoffRangeOf(cfg, repStep(cfg))
+}
 
 /** "2 × 10", "3 × 8–12", "2 × 0:45": what a plan asks for per set, without its load. */
 export function setsRepsOf(cfg: ExerciseCfg): string {
@@ -231,7 +243,9 @@ export function entryPlan(planned: Partial<ExerciseCfg>, target: ExerciseCfg | n
     return { text: isoRun(rule.text + tmTag(cfg, unit)), sets: rule.sets, tm: true }
   }
   const n = cfg.sets || 1
-  return { text: isoRun(setsRepsText(cfg) + failureSuffix(cfg, Math.max(n, cfg.setsMax || 0))), sets: n, tm: false }
+  const rptBo = rptBoOf(cfg)
+  const base = rptBo ? `1 × ${repsOf(cfg)} + ${n - 1} × ${fmtBoRange(rptBo.repsMin, rptBo.reps)}` : setsRepsText(cfg)
+  return { text: isoRun(base + failureSuffix(cfg, Math.max(n, cfg.setsMax || 0))), sets: n, tm: false }
 }
 
 function exLineText(cfg: ExerciseCfg, unit: string, speedUnit?: string | null, at?: TmAt): string {
@@ -268,14 +282,21 @@ function exLineText(cfg: ExerciseCfg, unit: string, speedUnit?: string | null, a
   // number is the least, not the end. Counted over the most sets the plan can have.
   const count = isPyramid(cfg) ? (cfg.pyramid as unknown[]).length : Math.max(n, cfg.setsMax || 0)
   // Back-off reps of their own read as the two parts they are: "1 × 5 + 2 × 8".
-  const plain = pctReps && !rule && !isPyramid(cfg) && !(cfg.setsMax! > n) ? `1 × ${repsOf(cfg)} + ${n - 1} × ${pctReps}` : setsRepsText(cfg)
+  const rptBo = !rule && !pctReps ? rptBoOf(cfg) : null
+  const plain = pctReps && !rule && !isPyramid(cfg) && !(cfg.setsMax! > n)
+    ? `1 × ${repsOf(cfg)} + ${n - 1} × ${pctReps}`
+    : rptBo
+      ? `1 × ${repsOf(cfg)} + ${n - 1} × ${fmtBoRange(rptBo.repsMin, rptBo.reps)}`
+      : setsRepsText(cfg)
   const target = isoRun(rule ? rule.text : plain + failureSuffix(cfg, count))
   if (mode === 'time' || mode === 'distance') return `${target}${load}${isPerSide(cfg) ? ' · ' + t('per side') : ''}`
   // This is the line with room for it, so the split is spelled out: "3 × 16 · 8/side".
   // A TM rule's split is of its own reps, and only when every set has the same.
   const split = !isPerSide(cfg) ? ''
     : rule ? (rule.side != null ? ' · ' + t('{0}/side', rule.side) : '')
-      : ' · ' + t('{0}/side', repsOf(cfg, v => fmtNum(sideReps(v))))
+      : rptBo
+        ? ' · ' + t('{0}/side', `${repsOf(cfg, v => fmtNum(sideReps(v)))} + ${fmtBoRange(rptBo.repsMin, rptBo.reps, v => fmtNum(sideReps(v)))}`)
+        : ' · ' + t('{0}/side', repsOf(cfg, v => fmtNum(sideReps(v))))
   // Hold each rep (lib/rep-hold.ts) comes last, "3 × 10 · hold 5 s": a line without one is as it was.
   return `${target}${load}${split}${holdTail(repHoldOf(cfg))}`
 }
