@@ -142,7 +142,7 @@ export default function BlocksCard({ S, today = todayISO() }) {
     : orderedTargets
 
   return (
-    <div className="card blocks-home-card" data-blocks-card={ev.lifecycle}>
+    <div className="card tap-host blocks-home-card" data-blocks-card={ev.lifecycle}>
       <CardHead
         icon="target"
         tint="var(--blue)"
@@ -231,7 +231,7 @@ export default function BlocksCard({ S, today = todayISO() }) {
           </div>
           {orderedTargets.length > COLLAPSE_LIMIT && (
             <div style={{ display: 'flex', justifyContent: 'center', marginTop: 4 }}>
-              <Button size="sm" variant="ghost" className="dim" data-blocks-toggle="true" onClick={() => setExpanded(v => !v)}>
+              <Button size="sm" variant="ghost" className="dim" data-blocks-toggle="true" style={{ width: '100%' }} onClick={() => setExpanded(v => !v)}>
                 {expanded ? t('Show fewer') : t('Show all {0}', orderedTargets.length)}
               </Button>
             </div>
