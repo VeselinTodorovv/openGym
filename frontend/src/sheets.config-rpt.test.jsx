@@ -173,7 +173,7 @@ describe('ExConfig & ProgressionFields for per-set reactive RPE ramp (`rpt`)', (
     act(() => rHost.querySelector('[data-routine-row] .tap-main').click())
     const cfgHost = mountSheet(useUI.getState().sheets.at(-1))
     expect(stepperByLabel(cfgHost, 'Weight (kg)')?.querySelector('input')?.value).toBe('65')
-    expect(cfgHost.textContent).toContain('Sets open at 65 kg')
+    expect(cfgHost.textContent).toContain('Hit 10 reps at 65 kg (RPE ≤ 9) on Set 1 → next session moves to 70 kg.')
     const set3Minus = stepperByLabel(cfgHost, 'Set 3').querySelector('[aria-label*=": Decrease"]')
     act(() => set3Minus.click())
     act(() => set3Minus.click())
