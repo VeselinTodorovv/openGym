@@ -420,6 +420,32 @@ export function resolveRoutineSlots(st, routine, gym = gymFor(st)) {
   return resolveSlotsFixedPoint(slots, eff, st)
 }
 
+/**
+ * Pure read-only preview helper returning `routine` with active-gym swaps applied.
+ * Preserves exact object identity when fewer than 2 gyms exist or no slot swaps.
+ */
+export function resolvedRoutineForPreview(st, routine, gym = gymFor(st)) {
+  if (!routine || !Array.isArray(routine.ex) || gymsOf(st).length < 2) return routine
+  const resolved = resolveRoutineSlots(st, routine, gym)
+  if (!resolved.some(x => x.swappedFrom != null)) return routine
+  return { ...routine, ex: resolved.map(x => x.cfg) }
+}
+
+/**
+ * Pure read-only preview helper returning `routines` with active-gym swaps applied.
+ * Preserves exact array identity when fewer than 2 gyms exist or no slot swaps.
+ */
+export function resolvedRoutinesForPreview(st, routines, gym = gymFor(st)) {
+  if (!Array.isArray(routines) || !routines.length || gymsOf(st).length < 2) return routines
+  let changed = false
+  const out = routines.map(r => {
+    const next = resolvedRoutineForPreview(st, r, gym)
+    if (next !== r) changed = true
+    return next
+  })
+  return changed ? out : routines
+}
+
 function findRoutineSlot(entries, idx, baseId, routine) {
   if (!routine || !Array.isArray(routine.ex)) return null
   let twinsBefore = 0

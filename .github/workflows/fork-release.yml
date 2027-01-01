@@ -419,6 +419,31 @@ jobs:
             echo "out_dir=${OUT}"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Generate release notes
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          APK_NAME: ${{ steps.stage.outputs.apk_name }}
+          APK_SIZE: ${{ steps.stage.outputs.apk_size }}
+          APK_SHA256: ${{ steps.stage.outputs.apk_sha256 }}
+          CERT_SHA256: ${{ steps.verify_apk.outputs.cert_sha256 }}
+          OUT: ${{ steps.stage.outputs.out_dir }}
+        run: |
+          set -euo pipefail
+          NOTES_TAG="HEAD"
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            NOTES_TAG="$GITHUB_REF_NAME"
+          fi
+          node scripts/ci/fork-release-notes.mjs \
+            --tag "$NOTES_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --apk-name "$APK_NAME" \
+            --apk-size "$APK_SIZE" \
+            --apk-sha256 "$APK_SHA256" \
+            --cert-sha256 "$CERT_SHA256" \
+            --out "${OUT}/RELEASE_NOTES.md"
+
       - name: Upload dry-run artifact
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -455,8 +480,9 @@ jobs:
             exit 1
           elif [ "$RELEASE_STATE" = "draft" ]; then
             echo "Reusing existing draft release for $TAG"
+            gh release edit "$TAG" --notes-file "${OUT}/RELEASE_NOTES.md"
           elif [ "$RELEASE_STATE" = "none" ]; then
-            gh release create "$TAG" --draft --verify-tag --title "openGym ${VER}" --generate-notes
+            gh release create "$TAG" --draft --verify-tag --title "openGym ${VER}" --notes-file "${OUT}/RELEASE_NOTES.md"
           else
             echo "::error::Unexpected release state '${RELEASE_STATE}' while checking '$TAG'"
             exit 1

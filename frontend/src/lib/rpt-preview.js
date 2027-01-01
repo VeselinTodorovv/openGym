@@ -8,7 +8,9 @@ import { beatsWeight } from './exercises.ts'
 import { brandAt, isGymSplit } from './gym-split.js'
 import { exView, viewTarget } from './ex-unit.js'
 import { isSideSet, isWarmupRow } from './workout-model.ts'
-import { todayISO } from './format.ts'
+import { todayISO, fmtNum } from './format.ts'
+import { t } from './i18n.js'
+import { isRptCalisthenics } from './bw-load.js'
 import { resolveRoutineSlots } from './gym-swaps.js'
 
 const TARGET_HELPERS = { modeOf, isPerSide }
@@ -121,4 +123,49 @@ export function previewNextRptSession(liveState, entryIdx) {
     why: built.plan.why,
     ...(Number(built.plan.rptBackoffReps) > 0 ? { rptBackoffReps: Number(built.plan.rptBackoffReps) } : {}),
   }
+}
+
+/**
+ * Concise plain-English 1-sentence readback for ExConfig's RPT progression panel using the
+ * user's live draft numbers (weight, step, top rep, effort gate, and optional back-off range).
+ */
+export function formatRptReadback({
+  weight = 0,
+  unit = 'kg',
+  inc = 0,
+  reps = 0,
+  topMinRir = 1,
+  effScale = 'rpe',
+  perSide = false,
+  boRange = null,
+  calisthenics = null,
+  assisted = false,
+  cfg = null,
+  st = null,
+} = {}) {
+  const isCali = calisthenics != null ? Boolean(calisthenics) : (cfg ? isRptCalisthenics(cfg, st) : false)
+  const w = Number(weight) || 0
+  const step = Number(inc) || 0
+  const r = Number(reps) || 0
+  if (assisted || !(step > 0) || !(r > 0) || (!(w > 0) && !isCali)) return ''
+  const repText = perSide ? `${fmtNum(r / 2)}/side` : String(r)
+  const loadText = w > 0 ? `${fmtNum(w)} ${unit}` : t('BW')
+  const nextW = Math.round((w + step) * 100) / 100
+  const nextText = w > 0 ? `${fmtNum(nextW)} ${unit}` : `+${fmtNum(step)} ${unit}`
+  const gateRir = Number(topMinRir) || 0
+  const gateText = gateRir > 0
+    ? (effScale === 'rpe' ? t('RPE ≤ {0}', fmtNum(10 - gateRir)) : t('{0}+ RIR', fmtNum(gateRir)))
+    : ''
+  const base = gateText
+    ? t('Hit {0} reps at {1} ({2}) on Set 1 → next session moves to {3}.', repText, loadText, gateText, nextText)
+    : t('Hit {0} reps at {1} on Set 1 → next session moves to {2}.', repText, loadText, nextText)
+  const boLo = Number(boRange?.repsMin) || 0
+  const boHi = Number(boRange?.reps) || 0
+  if (boLo > 0 && boHi > 0) {
+    const boText = perSide
+      ? (boLo === boHi ? `${fmtNum(boHi / 2)}/side` : `${fmtNum(boLo / 2)}–${fmtNum(boHi / 2)}/side`)
+      : (boLo === boHi ? String(boHi) : `${boLo}–${boHi}`)
+    return `${base} ${t('Back-offs aim for {0} reps.', boText)}`
+  }
+  return base
 }

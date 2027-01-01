@@ -63,15 +63,15 @@ function stampsMatch(list, stamps) {
       if (s !== null) return false
       continue
     }
-    const insLen = Array.isArray(b.ins) ? b.ins.length : -1
-    if (!s || b.d !== s.d || !Object.is(Number(b.w), s.w) || !Object.is(Number(b.t), s.t) || insLen !== s.insLen) return false
+    const insKey = Array.isArray(b.ins) ? b.ins.map(r => `${r?.at ?? ''}:${r?.w ?? ''}`).join('|') : ''
+    if (!s || b.d !== s.d || !Object.is(Number(b.w), s.w) || !Object.is(Number(b.t), s.t) || insKey !== s.insKey) return false
   }
   return true
 }
 function weighInPoints(log) {
   const hit = sortedLog.get(log)
   if (hit && stampsMatch(log, hit.stamps)) return hit.pts
-  const stamps = log.map(b => (b ? { d: b.d, w: Number(b.w), t: Number(b.t), insLen: Array.isArray(b.ins) ? b.ins.length : -1 } : null))
+  const stamps = log.map(b => (b ? { d: b.d, w: Number(b.w), t: Number(b.t), insKey: Array.isArray(b.ins) ? b.ins.map(r => `${r?.at ?? ''}:${r?.w ?? ''}`).join('|') : '' } : null))
   // A reading carries its day (d) and maybe its moment (t); one with only a moment is read by it.
   const pts = log.filter(b => (b?.d || Number(b?.t) > 0) && Number(b.w) > 0)
     .map(b => ({ t: b.d ? weighInAt(b) : Number(b.t), w: Number(b.w) }))

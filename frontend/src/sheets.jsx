@@ -1,6 +1,7 @@
 import { tempoSheet } from './components/Tempo.jsx'
 import { useCircuit } from './store/useCircuit.js'
 import { CircuitResults } from './components/CircuitCard.jsx'
+import { formatRptReadback } from './lib/rpt-preview.js'
 import { normalizeTempo, repSec } from './lib/tempo.js'
 import { cleanRepHold, REP_HOLD_MAX } from './lib/rep-hold.ts'
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
@@ -8,6 +9,7 @@ import { useStore } from './store/useStore.js'
 import { exView, exUnitPin, exUnitOf, exUnitTag, withExUnit, profileUnit, viewTarget, storedTarget, storedBar, viewEntry, viewRow, shownWeight } from './lib/ex-unit.js'
 import { useUI } from './store/useUI.js'
 import { weighInOff } from './lib/weigh-in-check.js'
+import { syncEditedWorkoutBw } from './lib/bw-sync.js'
 import { searchWithBrands } from './lib/brand-search.js'
 import { EXDB, EXIDX, BODYPARTS, isCardio, isBodyweightEq, allExercises, byCategories, byEquipment, togglePick, smOf, warmSearch, similarExercises, exOr, isAssisted, betterWeight, beatsWeight, isCustomEx } from './lib/exercises.ts'
 import { exerciseCopy } from './lib/exercise-copy.ts'
@@ -438,7 +440,11 @@ function BwSheet({ required, onDone, close, initial, edit }) {
     const at = required ? timeOf(Date.now()) : cleanTime(time) || (date === todayISO() ? timeOf(Date.now()) : DEFAULT_TIME)
     const commit = () => {
       update(s => {
-        if (editing) editWeighIn(s, edit.d, edit.id, { d: date, at, w: n })
+        if (editing) {
+          editWeighIn(s, edit.d, edit.id, { d: date, at, w: n })
+          const synced = syncEditedWorkoutBw(s, { oldDay: edit.d, oldWeight: editing.w, newDay: date, newWeight: n })
+          if (synced !== s) { s.workouts = synced.workouts; s.active = synced.active }
+        }
         else addWeighIn(s, { d: date, at, w: n })
       })
       close()
@@ -2589,13 +2595,13 @@ function ProgressionFields({ st, ex, mode, c, setC, routine, unit, perSide, bw, 
   const rptMinRir = rptTopMinRirOf(c)
   const effScale = displayScale(st)
   const effOff = effortOf(st) === 'none'
-  const rptPreview = active === 'rpt' && mode === 'reps' && !weightless && !assisted && c.weight > 0 && inc > 0
-    ? `${fmtNum(c.weight)} ${unit}`
-    : ''
   const stride = mode === 'reps' && perSide ? 2 : 1
   const range = climbsRange(active) ? normalizeRepRange(c.reps, c.repsMin, stride) : null
   const epleyEligible = mode === 'reps' && !isBw({ ...c, id: ex.id }) && !tmRule && (active === 'linear' || climbsRange(active))
   const hasBoRange = c.rptBoRepsMin != null || c.rptBoRepsMax != null
+  const rptPreview = active === 'rpt' && mode === 'reps' && !weightless && !assisted
+    ? formatRptReadback({ weight: Number(c.weight) || 0, unit, inc, reps: range?.reps ?? (Number(c.reps) || 0), topMinRir: rptMinRir, effScale, perSide, boRange: hasBoRange && rptSetCount >= 2 ? { repsMin: Number(c.rptBoRepsMin) || 0, reps: Number(c.rptBoRepsMax) || 0 } : null, cfg: { ...c, id: ex.id }, st })
+    : ''
   const toggleBoRange = on => setC(x => {
     if (!on) {
       const { rptBoRepsMin: _a, rptBoRepsMax: _b, ...rest } = x
@@ -2705,7 +2711,7 @@ function ProgressionFields({ st, ex, mode, c, setC, routine, unit, perSide, bw, 
         {t('Turn RPE or RIR on in Settings so sets adjust from your effort as well as your reps.')}
       </div>}
       {rptPreview && <div className="small dim" style={{ marginBottom: 18 }}>
-        {t('Sets open at {0} and adjust live from your reps and effort. Set 1 drives progression.', rptPreview)}
+        {rptPreview}
       </div>}
     </>}
     {/* 5/3/1 and accumulation / intensification (lib/training-max.ts): the training max every
@@ -2917,6 +2923,9 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
   const opened = useRef(null)
   if (opened.current == null) opened.current = JSON.stringify(c)
   const [showOther, setShowOther] = useState(false)
+  const noteRef = useRef(null)
+  const onNoteFocus = useSheetKeyboard(noteRef)
+  const [noteFocused, setNoteFocused] = useState(false)
   // Sets to failure (lib/failure-selection.ts): none, the last set, all of them, or the ones picked.
   // "Choose sets" stays chosen while its list is emptied, so the chips do not vanish under the finger.
   const failureSel = failureSetsOf(c)
@@ -3620,9 +3629,10 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
     {pyramid
       ? <div className="small dim" style={{ marginBottom: 18 }}>{t('Weight is up to you: pyramid sets are not progressed automatically.')}</div>
       : <ProgressionFields st={st} ex={ex} mode={mode} c={c} setC={setC} routine={routine} unit={st.unit} perSide={perSide} bw={bw} fallback={profileRule(st)} freestyle={routine ? false : freestyle} />}
-    <textarea className="input" rows={3} maxLength={500} style={{ marginBottom: 18 }}
+    <textarea ref={noteRef} className="input" rows={3} maxLength={500} style={{ marginBottom: 18, scrollMarginBottom: 84 }}
       placeholder={t('Note (optional): loading cues, "bar only, then +1 plate/side each set", anything worth remembering')}
-      value={c.note || ''} onChange={e => setC(x => ({ ...x, note: e.target.value }))} />
+      value={c.note || ''} onChange={e => setC(x => ({ ...x, note: e.target.value }))}
+      onFocus={() => { onNoteFocus(); setNoteFocused(true) }} onBlur={() => setNoteFocused(false)} />
     {/* What saving does, when it is neither of the two usual things: the routine editor's
         Replace (#110) seeds this sheet with the slot it replaces, and saving puts the exercise
         into that slot. */}
@@ -3632,7 +3642,9 @@ function ExConfig({ ex, existing, onSave, onDelete, onReplace, close, routine, i
         changed on this sheet and not saved is left behind, as closing it would. */}
     {onReplace && <div style={{ marginBottom: 8 }}><Button icon="swap" onClick={() => { done.current = true; close(); onReplace() }}>{t('Replace exercise')}</Button></div>}
     {onDelete && <div style={{ marginBottom: 8 }}><Button variant="danger" onClick={() => { done.current = true; close(); onDelete() }}>{t('Remove from routine')}</Button></div>}
-    <div className="mk-foot" style={{ zIndex: 3 }}>
+    <div className="mk-foot" style={{ zIndex: 3, ...(noteFocused ? { position: 'static' } : {}) }}
+      onMouseDown={noteFocused ? e => e.preventDefault() : undefined}
+      onPointerDown={noteFocused ? e => e.preventDefault() : undefined}>
       <Button variant="primary" disabled={progressionStepInvalid} onClick={save}>{saveLabel || (keepOnClose ? t('Done') : existing ? t('Save') : t('Add to routine'))}</Button>
     </div>
   </>

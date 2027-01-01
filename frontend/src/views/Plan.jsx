@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
@@ -16,6 +16,8 @@ import { Button, Row, Section, Segmented } from '../components/ui.jsx'
 import SwipeRow from '../components/SwipeRow.jsx'
 import { copyRoutine, deleteRoutine, restoreRoutine, routineSnapshot } from '../lib/routines.ts'
 import MiniBodyMap from '../components/MiniBodyMap.jsx'
+import GymPill from '../components/GymPill.jsx'
+import { resolvedRoutineForPreview, resolvedRoutinesForPreview } from '../lib/gym-swaps.js'
 import { workoutControls } from '../lib/workout-controls.js'
 import { tappable } from '../lib/use-sheet-keyboard.js'
 import { useListReorder, moved } from '../lib/use-list-reorder.js'
@@ -303,6 +305,8 @@ function Schedule({ S, update, nav, mode }) {
   const dayRoutines = d => [].concat(S.week[d] || []).map(routineOf).filter(Boolean)
   // One weekday: what is on it at a glance, and a tap to change it (dayAssignSheet picks one
   // routine, several for a combined day, or a rest day).
+  const previewMap = useMemo(() => new Map((S.routines || []).map(r => [r.id, resolvedRoutineForPreview(S, r)])), [S.routines, S.equipProfiles, S.activeEquipId, S.active?.gym?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const previewOf = r => (r ? previewMap.get(r.id) || r : r)
   const dayRow = (d, rs = dayRoutines(d)) => {
     return <div key={d} className="item plan-day" data-day={d} aria-label={t(DAYN[d])} {...tappable(() => dayAssignSheet(d))}>
       <span className={'plan-day-n' + (d === todayDow ? ' today' : '')} aria-hidden="true">{t(DAYS[d])}</span>
@@ -311,7 +315,7 @@ function Schedule({ S, update, nav, mode }) {
         <div className="tt">{rs.length ? deriveSessionName(rs.map(r => r.name)) : t('Rest day')}</div>
         <div className="ss">{rs.length === 1 ? exCount(rs[0].ex.length) : rs.length ? routineCount(rs.length) : t('Tap to plan something')}</div>
       </div>
-      {rs.length > 0 && <MiniBodyMap routines={rs} body={S.body} tour="plan-body" />}
+      {rs.length > 0 && <MiniBodyMap routines={resolvedRoutinesForPreview(S, rs)} body={S.body} tour="plan-body" />}
       <Icon name="chevronRight" className="chev" />
     </div>
   }
@@ -325,6 +329,7 @@ function Schedule({ S, update, nav, mode }) {
   const editing = editLoop && !external
 
   return <>
+    {!editing && <GymPill />}
     <Section className="plan-mode" tour="plan-mode" footer={mode === 'rotation'
       ? t('Routines in a loop. Whatever is next stays next until you train it, whatever the day.')
       : t('The same routines on the same weekdays, every week.')}>
@@ -393,7 +398,7 @@ function Schedule({ S, update, nav, mode }) {
               <div className="tt">{name}</div>
               <div className="ss">{item ? stateWord(item) : rest ? t('A day off before the next one') : r ? exCount(r.ex.length) : ''}</div>
             </div>
-            {r && !rest && !editing && <MiniBodyMap routines={[r]} body={S.body} />}
+            {r && !rest && !editing && <MiniBodyMap routines={[previewOf(r)]} body={S.body} />}
             {editing && seq.length > 1 && <button className="plan-handle" aria-label={t('Move {0}', said(sayName))} title={t('Drag to reorder')}
               {...loopReorder.handle(i)}><Icon name="chevronsUpDown" /></button>}
           </div>
@@ -483,6 +488,8 @@ function Routines({ S, update, nav }) {
   const toggleFolder = (f, open) => { setFolderOpen(f, open); setOpenFolders(o => ({ ...o, [f.toLowerCase()]: open })) }
   const swipe = workoutControls(S).swipeSets
   const routines = S.routines
+  const previewMap = useMemo(() => new Map((routines || []).map(r => [r.id, resolvedRoutineForPreview(S, r)])), [routines, S.equipProfiles, S.activeEquipId, S.active?.gym?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const previewOf = r => (r ? previewMap.get(r.id) || r : r)
   // The order of this list is the order of `S.routines`, and every other screen reads the same
   // array (the Start screen, the day sheets, the routine pickers), so moving a routine here moves
   // it everywhere (#142). A hold moves one, in Edit too (EditRoutines, HeldRoutines).
@@ -515,6 +522,7 @@ function Routines({ S, update, nav }) {
   const sub = r => [exCount(r.ex.length), daysOf(r.id).join(', '), r._by?.kind === 'trainer' && r._by.name ? t('from {0}', r._by.name) : null].filter(Boolean).join(' · ')
 
   return <>
+    {!edit && <GymPill />}
     <div className="row between plan-sec-h plan-routines-bar">
       {routines.length > 0
         ? <button className="plan-textbtn" aria-pressed={edit} onClick={() => setEdit(e => !e)}>{edit ? t('Done') : t('Edit')}</button>
@@ -547,7 +555,7 @@ function Routines({ S, update, nav }) {
           const row = <div className="item plan-routine" {...tappable(() => nav('/plan/r/' + r.id))}>
             <span className="lrow-i"><Icon name={glyphOf(r.emoji)} /></span>
             <div className="grow"><div className="tt">{isFavRoutine(r) && <Icon name="starFill" className="fav-star" />}{r.name}</div><div className="ss">{sub(r)}</div></div>
-            <MiniBodyMap routines={[r]} body={S.body} />
+            <MiniBodyMap routines={[previewOf(r)]} body={S.body} />
             <Icon name="chevronRight" className="chev" /></div>
           // Swipe (v1.3.11, Settings → Swipe actions): toward the start deletes with an Undo,
           // toward the end duplicates. Edit's minus and the routine's own page stay the way in

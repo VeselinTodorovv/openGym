@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { weeklyWeights, weighInAt, logWeighIn } from './bodyweight.js'
+import { weeklyWeights, weighInAt, logWeighIn, bodyweightAt } from './bodyweight.js'
 
 // Discord 'Weight': every weigh-in, week by week, with the week's mean.
 describe('weeklyWeights', () => {
@@ -97,5 +97,21 @@ describe('logWeighIn', () => {
       expect(logWeighIn(S, w, at('2026-10-15T07:00:00')), String(w)).toBe(false)
       expect(S.bodyweight).toEqual([{ d: '2026-10-15', w: 82 }])
     }
+  })
+})
+
+describe('bodyweightAt cache invalidation', () => {
+  it('invalidates sortedLog when ins[i].at changes in place even if w, t, and ins.length stay equal', () => {
+    const log = [
+      { d: '2026-10-15', w: 80, t: 1000, ins: [{ id: 'a', at: '06:00', w: 80, t: 1000 }] },
+      { d: '2026-10-16', w: 82, t: 2000, ins: [{ id: 'b', at: '06:00', w: 82, t: 2000 }] },
+    ]
+    const probe = new Date(2026, 9, 15, 18, 0, 0, 0).getTime()
+    const before = bodyweightAt(log, probe, 30)
+    // Move reading 'a' from 06:00 to 18:00 in place without touching d, w, t, or ins.length
+    log[0].ins[0].at = '18:00'
+    const after = bodyweightAt(log, probe, 30)
+    expect(before).toBeCloseTo(81, 3)
+    expect(after).toBe(80)
   })
 })

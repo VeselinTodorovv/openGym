@@ -13,7 +13,7 @@ import { isPerSide } from './history.ts'
 import { withExGym } from './gym-split.js'
 import { goLighter } from './daily-form.js'
 import { todayISO } from './format.ts'
-import { previewNextRptSession } from './rpt-preview.js'
+import { previewNextRptSession, formatRptReadback } from './rpt-preview.js'
 
 vi.mock('./sound.js', () => ({ beep: vi.fn(), chime: vi.fn(), vibrate: vi.fn(), alertBuzz: vi.fn(), unlock: vi.fn() }))
 vi.mock('./api.js', () => ({ api: vi.fn(() => Promise.resolve({})), beacon: vi.fn(), appBase: () => '/', webauthnOK: () => false }))
@@ -701,5 +701,25 @@ describe('previewNextRptSession — parity with real finishWorkoutNow + buildSes
       delete s.equipProfiles[1].swaps
     })
     expect(previewNextRptSession(S(), 0)).toBeNull()
+  })
+})
+
+describe('formatRptReadback', () => {
+  it('formats live RPE, RIR, gate-off, per-side, back-off range, and calisthenics readbacks', () => {
+    expect(formatRptReadback({ weight: 80, unit: 'kg', inc: 2.5, reps: 8, topMinRir: 1, effScale: 'rpe' }))
+      .toBe('Hit 8 reps at 80 kg (RPE ≤ 9) on Set 1 → next session moves to 82.5 kg.')
+    expect(formatRptReadback({ weight: 80, unit: 'kg', inc: 2.5, reps: 8, topMinRir: 2, effScale: 'rir' }))
+      .toBe('Hit 8 reps at 80 kg (2+ RIR) on Set 1 → next session moves to 82.5 kg.')
+    expect(formatRptReadback({ weight: 100, unit: 'lb', inc: 5, reps: 6, topMinRir: 0, effScale: 'rpe' }))
+      .toBe('Hit 6 reps at 100 lb on Set 1 → next session moves to 105 lb.')
+    expect(formatRptReadback({
+      weight: 40, unit: 'kg', inc: 2, reps: 16, topMinRir: 1, effScale: 'rpe', perSide: true,
+      boRange: { repsMin: 16, reps: 24 },
+    })).toBe('Hit 8/side reps at 40 kg (RPE ≤ 9) on Set 1 → next session moves to 42 kg. Back-offs aim for 8–12/side reps.')
+    expect(formatRptReadback({ weight: 0, unit: 'kg', inc: 2.5, reps: 8, topMinRir: 1, effScale: 'rpe', calisthenics: true }))
+      .toBe('Hit 8 reps at BW (RPE ≤ 9) on Set 1 → next session moves to +2.5 kg.')
+    expect(formatRptReadback({ weight: 80, unit: 'kg', inc: 2.5, reps: 8, assisted: true })).toBe('')
+    expect(formatRptReadback({ weight: 0, unit: 'kg', inc: 2.5, reps: 8, calisthenics: false })).toBe('')
+    expect(formatRptReadback({ weight: 80, unit: 'kg', inc: 0, reps: 8 })).toBe('')
   })
 })

@@ -144,6 +144,10 @@ function supersetOf(entries, i) {
 function Preview({ ids, close }) {
   const st = useStore(s => s.S)
   const built = useMemo(() => buildCombinedEntries(st, ids), [st, ids])
+  const mapRoutines = useMemo(
+    () => (built.entries.length ? [{ ex: built.entries.map(e => ({ ...e.target, id: e.id })) }] : built.routines),
+    [built]
+  )
   const name = built.routines.length ? deriveSessionName(built.routines.map(r => r.name)) : t('Freestyle')
   const speedUnit = speedUnitOf(st)
   // A workout may have begun while the preview was open (the watch, another start): never replace it.
@@ -155,7 +159,7 @@ function Preview({ ids, close }) {
         <h3 style={{ marginBottom: 2 }}>{name}</h3>
         <div className="muted small">{exCount(built.entries.length)}</div>
       </div>
-      <MiniBodyMap routines={built.routines} body={st.body} />
+      <MiniBodyMap routines={mapRoutines} body={st.body} />
     </div>
     {built.entries.length
       ? <ol className="list preview-list" style={{ margin: '12px 0 16px' }} aria-label={t('In this workout')}>

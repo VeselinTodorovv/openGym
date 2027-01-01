@@ -161,4 +161,37 @@ describe('ExConfig progressive disclosure', () => {
     expect(removeIdx).toBeGreaterThan(replaceIdx)
     expect(saveIdx).toBeGreaterThan(removeIdx)
   })
+
+  it('unsticks .mk-foot while Note is focused and commits Save reliably without blur-click race', () => {
+    const onSave = vi.fn()
+    exConfigSheet(EXIDX[BENCH], { sets: 3, reps: 8, weight: 60, mode: 'reps', note: 'Old' }, onSave)
+    const host = mountTopSheet()
+    const note = host.querySelector('textarea')
+    const foot = host.querySelector('.mk-foot')
+    const saveBtn = foot.querySelector('button')
+    expect(foot.style.position).toBe('')
+    expect(foot.style.zIndex).toBe('3')
+
+    act(() => {
+      note.focus()
+      note.dispatchEvent(new FocusEvent('focus', { bubbles: true }))
+    })
+    expect(foot.style.position).toBe('static')
+    expect(foot.style.zIndex).toBe('3')
+    expect(note.style.scrollMarginBottom).toBe('84px')
+
+    // Type a new note and immediately press Save while Note still has focus
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set
+    act(() => {
+      setter.call(note, 'Updated cue')
+      note.dispatchEvent(new Event('input', { bubbles: true }))
+      note.dispatchEvent(new Event('change', { bubbles: true }))
+      const md = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+      saveBtn.dispatchEvent(md)
+      expect(md.defaultPrevented).toBe(true)
+      saveBtn.click()
+    })
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(onSave.mock.calls[0][0].note).toBe('Updated cue')
+  })
 })
