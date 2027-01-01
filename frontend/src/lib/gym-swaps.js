@@ -31,7 +31,7 @@ const isKey = v => typeof v === 'string' && !!v && v !== '__proto__'
 const INHERIT_KEYS = [
   'mode', 'sets', 'setsMax', 'reps', 'repsMin', 'repsMax',
   'sec', 'm', 'min', 'speed',
-  'prog', 'rptRir', 'rptRamp', 'topMinRir', 'deloadFactor', 'lastToFailure', 'failureSets',
+  'prog', 'rptRir', 'rptRamp', 'topMinRir', 'rptBoRepsMin', 'rptBoRepsMax', 'deloadFactor', 'lastToFailure', 'failureSets',
   'accPct', 'intSets', 'intReps', 'intPct', 'intWins',
   'backoff', 'backoffPct', 'backoffReps',
   'restSec', 'restOff', 'nextRestSec', 'nextRestOff', 'restMin', 'sideRestSec', 'sideRestOff',

@@ -249,6 +249,26 @@ export function isDefaultRptRirs(rirs, count) {
   return a.length === d.length && a.every((v, i) => Math.abs(v - d[i]) < 1e-6)
 }
 
+/**
+ * Optional separate rep range for `rpt` back-off sets (Sets 2+), stored as flat slot keys
+ * `rptBoRepsMin` / `rptBoRepsMax`. Returns `null` when neither bound is a positive finite number.
+ * Explicitly allows `repsMin === reps` (an exact rep target).
+ */
+export function rptBackoffRangeOf(cfg, stride = 1) {
+  if (!cfg || typeof cfg !== 'object') return null
+  const step = Number.isInteger(stride) && stride > 0 ? stride : 1
+  const rawMin = Number(cfg.rptBoRepsMin)
+  const rawMax = Number(cfg.rptBoRepsMax)
+  const hasMin = Number.isFinite(rawMin) && rawMin > 0
+  const hasMax = Number.isFinite(rawMax) && rawMax > 0
+  if (!hasMin && !hasMax) return null
+  const maxAllowed = Math.floor(100 / step) * step
+  const norm = v => Math.min(maxAllowed, Math.max(step, Math.ceil(Math.max(1, Math.round(v)) / step) * step))
+  const repsMin = norm(hasMin ? rawMin : rawMax)
+  const reps = Math.max(repsMin, norm(hasMax ? rawMax : rawMin))
+  return { repsMin, reps }
+}
+
 const setRirOf = s =>
   !s ? null : s.rir != null ? Number(s.rir) : s.rpe != null ? 10 - Number(s.rpe) : isFailureSet(s) ? 0 : null
 
@@ -315,8 +335,9 @@ export function applyReactiveRpt(rows, fromIdx, spec, side) {
 
   if (isSideSet(source)) {
     const limbs = side ? [side] : ['L', 'R']
-    const minR = Math.max(1, (Number(spec.repsMin) || 12) / 2)
-    const maxR = Math.max(minR, (Number(spec.reps) || minR * 2) / 2)
+    const hasBo = Number(spec.boRepsMin) > 0 && Number(spec.boReps) > 0
+    const minR = Math.max(1, (hasBo ? Number(spec.boRepsMin) : (Number(spec.repsMin) || 12)) / 2)
+    const maxR = Math.max(minR, (hasBo ? Number(spec.boReps) : (Number(spec.reps) || minR * 2)) / 2)
     for (const key of limbs) {
       const srcSide = source.sides?.[key]
       if (!srcSide || !srcSide.done || !(Number(srcSide.w) > 0)) continue
@@ -343,8 +364,9 @@ export function applyReactiveRpt(rows, fromIdx, spec, side) {
   const srcW = Number(source.w) || 0
   const allowZeroSource = (Number(spec.bw) > 0 || spec.canZeroManual === true) && Number(source.w) === 0 && Number(source.r) > 0
   if (!source.done || (!(srcW > 0) && !allowZeroSource)) return rows
-  const minR = Math.max(1, Number(spec.repsMin) || 6)
-  const maxR = Math.max(minR, Number(spec.reps) || minR)
+  const hasBo = Number(spec.boRepsMin) > 0 && Number(spec.boReps) > 0
+  const minR = Math.max(1, hasBo ? Number(spec.boRepsMin) : (Number(spec.repsMin) || 6))
+  const maxR = Math.max(minR, hasBo ? Number(spec.boReps) : (Number(spec.reps) || minR))
   const nextW = reactiveNextWeight(
     { w: srcW, r: source.r, rir: setRirOf(source) },
     { currentRir, nextRir, repsMin: minR, repsMax: maxR, grid: spec.grid, floor: spec.floor, bw: spec.bw }

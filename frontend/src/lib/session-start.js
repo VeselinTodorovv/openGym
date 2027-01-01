@@ -11,7 +11,7 @@ import { gymSplitView } from './gym-split.js'
 import { normalizeRepRange } from './rep-range.js'
 import { isPyramid } from './pyramid.js'
 import { dropGrid } from './plates.ts'
-import { backoffStepOf, applyBackoff, backoffPctOf, backoffRepsOf, applyBackoffReps } from './backoff.js'
+import { backoffStepOf, applyBackoff, backoffPctOf, backoffRepsOf, applyBackoffReps, rptBackoffRangeOf } from './backoff.js'
 import { dbLoadFor, dbLoadOf, historyAs, ownedFloor, ownedWeightsFor, rowsOnOwned, withMeaning } from './dumbbells.ts'
 import { isAssisted } from './exercises.ts'
 import { sessionHistory } from './backfill.js'
@@ -172,6 +172,8 @@ function planEntry(stored, cfg, routine, { noProg = false } = {}) {
   // (dropGrid, as warm-ups and drop sets do), never on a tenth nobody can put on the bar.
   const backoffPct = backoffStep ? backoffPctOf(cfg) : 0
   const backoffReps = backoffPct && !Array.isArray(plan.rowReps) ? backoffRepsOf(cfg) : 0
+  const reactiveRpt = plan.policy === 'rpt' && (!isBw(cfg) || cfg.weight > 0 || plan.weight > 0 || zeroBelt)
+  const rptBoRange = reactiveRpt ? rptBackoffRangeOf(cfg, repStep(cfg)) : null
   // Warm-ups carried from the last session ("Your last session") are final: they go in front
   // AFTER the prescription, back-off and intensifier steps, none of which may rewrite them.
   const warmCarry = carriedWarmups(st, cfg, routine, noProg)
@@ -189,7 +191,11 @@ function planEntry(stored, cfg, routine, { noProg = false } = {}) {
   const owned = modeOf(cfg) === 'reps' ? ownedWeightsFor(st, cfg) : null
   const built = rowsOnOwned(applyPrescription(buildSets(st, warmCarry || block ? { ...rowCfg, warmupSets: 0 } : rowCfg, buildOpts), plan, ramp, barFloor(st, cfg.id), isAssisted(cfg), allowZeroTarget ? { allowZeroTarget: true } : undefined), owned)
   const stepped = withAmrap(backoffStep ? applyBackoff(built, backoffStep, backoffPct, backoffPct ? dropGrid(st, cfg) : null) : built, plan.rowAmrap)
-  const rows = backoffReps ? applyBackoffReps(stepped, backoffReps) : stepped
+  const rows = backoffReps
+    ? applyBackoffReps(stepped, backoffReps)
+    : rptBoRange
+      ? applyBackoffReps(stepped, rptBoRange.repsMin)
+      : stepped
   const shaped = applyIntensifierPlan(rows, cfg, dropGrid(st, cfg))
   const sets = warmCarry ? withCarriedWarmups(shaped, warmCarry, modeOf(cfg), cfg, ramp, barFloor(st, cfg.id))
     : block ? withWarmupBlock(st, cfg, shaped, { grid: dropGrid(st, cfg), floor: barFloor(st, cfg.id), unit: st.unit })
@@ -213,12 +219,13 @@ function planEntry(stored, cfg, routine, { noProg = false } = {}) {
   else delete target.rowReps
   // "Top set & back-offs" (`rpt`): `target.weight` and `target.reps` stay Set 1's aim while
   // `target.rpt` carries the effort ramp and rep-range bounds so later sets adjust live on check-off.
-  if (plan.policy === 'rpt' && (!isBw(cfg) || cfg.weight > 0 || plan.weight > 0 || zeroBelt)) {
+  if (reactiveRpt) {
     const range = normalizeRepRange(cfg.reps || 10, cfg.repsMin, repStep(cfg))
     target.rpt = {
       rirs: rptTargetRirs(Math.max(1, Math.round(rowCfg.sets) || 1), cfg),
       repsMin: range.repsMin,
       reps: range.reps,
+      ...(rptBoRange ? { boRepsMin: rptBoRange.repsMin, boReps: rptBoRange.reps } : {}),
     }
   } else delete target.rpt
   // The step the back-off sets were built with, kept on the session so reading it back
@@ -228,6 +235,7 @@ function planEntry(stored, cfg, routine, { noProg = false } = {}) {
   if (backoffStep && !backoffPct) target.backoffStep = backoffStep
   else delete target.backoffStep
   if (backoffPct) target.backoffPct = backoffPct
+  else { delete target.backoffPct; delete target.backoffReps }
   // A training-max rule's TM, the unit it is in, its 5/3/1 week or phase and each row's weight
   // (lib/training-max.ts): the next session reads on from them. Cleared otherwise, so a target
   // that picked them up from a copied config never reads as a stamped session.

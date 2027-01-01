@@ -12,7 +12,7 @@ export const EDITOR_KEYS: readonly string[] = [
   'weight', 'mode', 'bodyweight', 'side', 'dbLoad', 'bands', 'tempo', 'repHold',
   'pyramid', 'pyramidRest', 'pyramidWeight', 'pyramidDraft', 'intensifier', 'backoff', 'lastToFailure',
   // progression
-  'prog', 'inc', 'deloadFactor', 'restMin', 'rptRir', 'rptRamp', 'topMinRir',
+  'prog', 'inc', 'deloadFactor', 'restMin', 'rptRir', 'rptRamp', 'topMinRir', 'rptBoRepsMin', 'rptBoRepsMax',
   // training max, % back-off and sets to failure (engine port, 1.4.7)
   'tm', 'tmU', 'tmInc', 'accPct', 'intSets', 'intReps', 'intPct', 'intWins', 'backoffPct', 'backoffReps', 'failureSets',
   // warm-ups and rests

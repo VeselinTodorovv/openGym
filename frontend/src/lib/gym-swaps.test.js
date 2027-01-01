@@ -83,6 +83,8 @@ describe('gym-swaps: resolveGymSlot & resolveRoutineSlots', () => {
       prog: 'rpt',
       rptRir: [2, 1, 0],
       topMinRir: 2,
+      rptBoRepsMin: 8,
+      rptBoRepsMax: 12,
       deloadFactor: 0.85,
       lastToFailure: true,
       restSec: 180,
@@ -126,6 +128,8 @@ describe('gym-swaps: resolveGymSlot & resolveRoutineSlots', () => {
     expect(cfg.prog).toBe('rpt')
     expect(cfg.rptRir).toEqual([2, 1, 0])
     expect(cfg.topMinRir).toBe(2)
+    expect(cfg.rptBoRepsMin).toBe(8)
+    expect(cfg.rptBoRepsMax).toBe(12)
     expect(cfg.deloadFactor).toBe(0.85)
     expect(cfg.lastToFailure).toBe(true)
     expect(cfg.restSec).toBe(180)

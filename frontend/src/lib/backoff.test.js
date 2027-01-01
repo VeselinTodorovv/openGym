@@ -1,7 +1,7 @@
 // Back-off sets (lib/backoff.js): the top set is planned and progressed, every set after it is
 // one step lighter, and the sequence only moves up when every planned set reached its target.
 import { describe, it, expect } from 'vitest'
-import { isBackoff, backoffAt, backoffWeights, applyBackoff, backoffPctAt, backoffPctOf, backoffRepsOf, applyBackoffReps } from './backoff.js'
+import { isBackoff, backoffAt, backoffWeights, applyBackoff, backoffPctAt, backoffPctOf, backoffRepsOf, applyBackoffReps, rptBackoffRangeOf, applyReactiveRpt } from './backoff.js'
 import { buildSessionEntries } from './session-start.js'
 import { readSession, nextPrescription } from './progression.ts'
 import { cascadeWeight } from './history.ts'
@@ -340,5 +340,116 @@ describe('a routine with % back-off sets, session by session (golden top_set_bac
     hist.push({ d: '2026-03-02', routineIds: ['r'], entries: [{ ...next, rid: 'r', sets: work(next).map(s => ({ ...s, done: true })) }] })
     const third = buildSessionEntries({ unit: 'kg', exWeights: {}, routines: [r2], workouts: hist }, r2)[0]
     expect(rowsOf(third)).toEqual(['7@102.5', '8@92.5', '8@92.5', '8@92.5'])
+  })
+})
+
+describe('rptBackoffRangeOf', () => {
+  it('returns null when unset, zero, or non-finite', () => {
+    expect(rptBackoffRangeOf(null)).toBeNull()
+    expect(rptBackoffRangeOf({})).toBeNull()
+    expect(rptBackoffRangeOf({ rptBoRepsMin: 0, rptBoRepsMax: 0 })).toBeNull()
+    expect(rptBackoffRangeOf({ rptBoRepsMin: NaN, rptBoRepsMax: -5 })).toBeNull()
+  })
+
+  it('normalizes normal, exact, inverted, single-bound, and lower-than-Set-1 ranges', () => {
+    expect(rptBackoffRangeOf({ rptBoRepsMin: 8, rptBoRepsMax: 12 })).toEqual({ repsMin: 8, reps: 12 })
+    expect(rptBackoffRangeOf({ rptBoRepsMin: 10, rptBoRepsMax: 10 })).toEqual({ repsMin: 10, reps: 10 })
+    expect(rptBackoffRangeOf({ rptBoRepsMin: 12, rptBoRepsMax: 8 })).toEqual({ repsMin: 12, reps: 12 })
+    expect(rptBackoffRangeOf({ rptBoRepsMin: 9 })).toEqual({ repsMin: 9, reps: 9 })
+    expect(rptBackoffRangeOf({ rptBoRepsMax: 15 })).toEqual({ repsMin: 15, reps: 15 })
+    expect(rptBackoffRangeOf({ repsMin: 8, reps: 10, rptBoRepsMin: 4, rptBoRepsMax: 6 })).toEqual({ repsMin: 4, reps: 6 })
+  })
+
+  it('aligns to stride 2 for per-side lifts and clamps to [stride, 100]', () => {
+    expect(rptBackoffRangeOf({ rptBoRepsMin: 9, rptBoRepsMax: 13 }, 2)).toEqual({ repsMin: 10, reps: 14 })
+    expect(rptBackoffRangeOf({ rptBoRepsMin: 1, rptBoRepsMax: 150 }, 1)).toEqual({ repsMin: 1, reps: 100 })
+    expect(rptBackoffRangeOf({ rptBoRepsMin: 1, rptBoRepsMax: 101 }, 2)).toEqual({ repsMin: 2, reps: 100 })
+  })
+})
+
+describe('applyReactiveRpt with separate back-off rep range', () => {
+  it('solves Set 1 (6–8) -> Set 2 (8–12) load drop, and holds/drops Set 2 -> Set 3', () => {
+    const spec = {
+      rirs: [2, 1.5, 1],
+      repsMin: 6,
+      reps: 8,
+      boRepsMin: 8,
+      boReps: 12,
+      grid: 2.5,
+      floor: 20,
+    }
+    const rows1 = [
+      { w: 100, r: 7, rpe: 8, done: true },
+      { w: 100, r: 8, done: false },
+      { w: 100, r: 8, done: false },
+    ]
+    const after1 = applyReactiveRpt(rows1, 0, spec)
+    expect(after1[1].w).toBe(92.5)
+    expect(after1[2].w).toBe(92.5)
+
+    // Set 2 hits 92.5 × 11 @ RPE 8.5 -> predicted at RPE 9 is 10.5 >= 8.6 -> holds 92.5
+    const rows2Hold = [
+      after1[0],
+      { ...after1[1], r: 11, rpe: 8.5, done: true },
+      after1[2],
+    ]
+    expect(applyReactiveRpt(rows2Hold, 1, spec)[2].w).toBe(92.5)
+
+    // Set 2 grinds 92.5 × 8 @ RPE 8.5 -> predicted at RPE 9 is 7.5 < 8.6 -> drops below 92.5
+    const rows2Drop = [
+      after1[0],
+      { ...after1[1], r: 8, rpe: 8.5, done: true },
+      after1[2],
+    ]
+    expect(applyReactiveRpt(rows2Drop, 1, spec)[2].w).toBeLessThan(92.5)
+  })
+
+  it('handles exact boMin === boMax target, boMax < repsMin without raising, calisthenics (bw > 0), and per-side isSideSet', () => {
+    // Exact target 10–10
+    const exactOut = applyReactiveRpt(
+      [{ w: 100, r: 6, rpe: 8, done: true }, { w: 100, r: 10, done: false }],
+      0,
+      { rirs: [2, 1], repsMin: 5, reps: 8, boRepsMin: 10, boReps: 10, grid: 2.5, floor: 20 }
+    )
+    expect(exactOut[1].w).toBeLessThan(100)
+
+    // Lower back-off range than Set 1 holds weight (never raises)
+    const lowerOut = applyReactiveRpt(
+      [{ w: 100, r: 10, rpe: 8, done: true }, { w: 100, r: 4, done: false }],
+      0,
+      { rirs: [2, 1], repsMin: 8, reps: 12, boRepsMin: 4, boReps: 6, grid: 2.5, floor: 20 }
+    )
+    expect(lowerOut[1].w).toBe(100)
+
+    // Calisthenics system mass (bw > 0)
+    const bwOut = applyReactiveRpt(
+      [{ w: 20, r: 6, rpe: 8, done: true }, { w: 20, r: 8, done: false }],
+      0,
+      { rirs: [2, 1.5], repsMin: 5, reps: 8, boRepsMin: 8, boReps: 12, grid: 2.5, floor: 0, bw: 80 }
+    )
+    expect(bwOut[1].w).toBeLessThan(20)
+    expect(bwOut[1].w).toBeGreaterThanOrEqual(0)
+
+    // Per-side isSideSet divides boRepsMin/boReps by 2 per limb
+    const side0 = { ...makeSideSet({ w: 24, r: 12 }), sides: { L: { w: 24, r: 6, rpe: 8, done: true }, R: { w: 24, r: 6, rpe: 8, done: true } }, done: true }
+    const side1 = makeSideSet({ w: 24, r: 16 })
+    const sideOut = applyReactiveRpt(
+      [side0, side1],
+      0,
+      { rirs: [2, 1.5], repsMin: 12, reps: 16, boRepsMin: 16, boReps: 24, grid: 2, floor: 0 }
+    )
+    expect(sideOut[1].sides.L.w).toBeLessThan(24)
+    expect(sideOut[1].sides.R.w).toBe(sideOut[1].sides.L.w)
+  })
+
+  it('produces bit-for-bit identical output when boRepsMin/boReps are absent', () => {
+    const rows = [
+      { w: 100, r: 6, rpe: 8, done: true },
+      { w: 100, r: 6, done: false },
+      { w: 100, r: 6, done: false },
+    ]
+    const baseSpec = { rirs: [2, 1, 0], repsMin: 6, reps: 10, grid: 2.5, floor: 20 }
+    const withNulls = { ...baseSpec, boRepsMin: undefined, boReps: undefined }
+    expect(applyReactiveRpt(rows, 0, withNulls)).toEqual(applyReactiveRpt(rows, 0, baseSpec))
   })
 })
