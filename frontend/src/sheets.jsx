@@ -9,6 +9,7 @@ import { useStore } from './store/useStore.js'
 import { exView, exUnitPin, exUnitOf, exUnitTag, withExUnit, profileUnit, viewTarget, storedTarget, storedBar, viewEntry, viewRow, shownWeight } from './lib/ex-unit.js'
 import { useUI } from './store/useUI.js'
 import { weighInOff } from './lib/weigh-in-check.js'
+import { syncEditedWorkoutBw } from './lib/bw-sync.js'
 import { searchWithBrands } from './lib/brand-search.js'
 import { EXDB, EXIDX, BODYPARTS, isCardio, isBodyweightEq, allExercises, byCategories, byEquipment, togglePick, smOf, warmSearch, similarExercises, exOr, isAssisted, betterWeight, beatsWeight, isCustomEx } from './lib/exercises.ts'
 import { exerciseCopy } from './lib/exercise-copy.ts'
@@ -439,7 +440,11 @@ function BwSheet({ required, onDone, close, initial, edit }) {
     const at = required ? timeOf(Date.now()) : cleanTime(time) || (date === todayISO() ? timeOf(Date.now()) : DEFAULT_TIME)
     const commit = () => {
       update(s => {
-        if (editing) editWeighIn(s, edit.d, edit.id, { d: date, at, w: n })
+        if (editing) {
+          editWeighIn(s, edit.d, edit.id, { d: date, at, w: n })
+          const synced = syncEditedWorkoutBw(s, { oldDay: edit.d, oldWeight: editing.w, newDay: date, newWeight: n })
+          if (synced !== s) { s.workouts = synced.workouts; s.active = synced.active }
+        }
         else addWeighIn(s, { d: date, at, w: n })
       })
       close()
